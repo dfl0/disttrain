@@ -1,5 +1,6 @@
 import time
 import os
+import shutil
 import socket
 import numpy as np
 import torch
@@ -11,37 +12,23 @@ import shlex
 import threading
 import psutil
 import warnings
-from mpi4py import MPI
-from enum import IntEnum
-from collections import defaultdict
-from contextlib import contextmanager
+import zmq
 
 from timetree import TimeTree
+from comm import Role, Msg
+from ps import ParameterServer
 
 
 warnings.filterwarnings("ignore", module="torchvision.datasets.cifar")
 
 
-# ----  set training options  ------------------------------------------------+
-
-n_epochs = 1
-batch_size = 32
-learning_rate = 0.01
-
-
 # ----  get node/proc info  --------------------------------------------------+
 
 hostname = socket.gethostname()
-world = MPI.COMM_WORLD
-world_rank = world.Get_rank()
-world_size = world.Get_size()
 config_file = 'config.yaml'
 
-device_role = None
-
-world.Barrier()
-global_start_time = time.perf_counter()
-
+device_role    = None
+global_start_time = None  # set in main() after topology is parsed
 
 global_state = {
     "sections": [],
@@ -232,119 +219,114 @@ class ResNet20CIFAR(torch.nn.Module):
         return x
 
 
-# ----  utility classes  -----------------------------------------------------+
-
-class Role(IntEnum):
-    ROOT_PS = 1
-    EDGE_PS = 2
-    WORKER  = 3
-    EVAL    = 4
-
-
-class Msg(IntEnum):
-    PUSH_PARAMS = 1
-    PUSH_GRADS  = 2
-    STOP        = 3
-    EVAL        = 4
-
-
-class Timer:
-    def __init__(self):
-        self.times = defaultdict(list)
-
-    @contextmanager
-    def measure(self, category):
-        start_time = time.perf_counter()
-        try:
-            yield
-        finally:
-            elapsed = time.perf_counter() - start_time
-            self.times[category].append(elapsed)
-
-    def get_times(self, category):
-        return self.times[category] if category in self.times else self.times
-
-    def get_stats(self, category):
-        if category not in self.times or not self.times[category]:
-            return {"count": 0, "total": 0.0, "mean": 0.0, "min": 0.0, "max": 0.0}
-
-        durations = self.times[category]
-        return {
-            "count": len(durations),
-            "total": sum(durations),
-            "mean": sum(durations)/len(durations),
-            "min": min(durations),
-            "max": max(durations),
-        }
-
-    def reset(self):
-        self.times.clear()
-        # for category in self.times:
-        #     self.times[category] = [0]
-
-    def summary(self, categories=None):
-        if categories is None:
-            categories = self.times.keys()
-
-        summary = {}
-
-        for c in categories:
-            stats = self.get_stats(c)
-            if stats.get("count") > 0:
-                summary[c] = {**stats}
-
-        return summary
-
-
 # ----  utility functions  ---------------------------------------------------+
 
-def build_topology_from_yaml(path, n_nodes):
-    # use user defined yaml file, that specifies structure and bottlenecks, but not IDs or hostnames
+def build_topology_from_yaml(path):
     with open(path, "r") as f:
-        root = yaml.safe_load(f)
+        raw = yaml.safe_load(f)
 
-    parents = {0: None}
-    children = {i: [] for i in range(n_nodes)}
-    central_server = 0
-    id_counter = 1
-    edge_servers = []
-    workers = []
-    specs = {}
-    sync = {0: root.get("sync")}
+    base_port   = raw.get("base_port", 5550)
+    bind_addr   = raw.get("bind_addr", "127.0.0.1")
+    root_addr   = bind_addr
 
-    if "edge_servers" in root:
-        for child in root.get("edge_servers"):
-            child_id = id_counter
-            id_counter += 1
-            children[central_server].append(child_id)
-            parents[child_id] = central_server
-            edge_servers.append(child_id)
-            sync[child_id] = child.get("sync")
-            for worker in child.get("workers", []):
-                worker_id = id_counter
-                id_counter += 1
-                workers.append(worker_id)
-                specs[worker_id] = [worker.get("bw"), worker.get("cpu")]
-                children[child_id].append(worker_id)
-                parents[worker_id] = child_id
-    elif "workers" in root:
-        for worker in root.get("workers"):
-            worker_id = id_counter
-            id_counter += 1
-            workers.append(worker_id)
-            children[central_server].append(worker_id)
-            parents[worker_id] = central_server
-            specs[worker_id] = [worker.get("bw"), worker.get("cpu")]
+    eval_cfg = raw.get("eval", {})
+    eval_host = eval_cfg.get("host", "127.0.0.1")
+    eval_port = eval_cfg.get("port", base_port + 10)
+    eval_accuracy_threshold = eval_cfg.get("accuracy_threshold", 0.90)
+    eval_time_limit_s       = eval_cfg.get("time_limit_s", 3600)
+
+    training_cfg = raw.get("training", {})
+    training = {
+        "learning_rate": training_cfg.get("learning_rate", 0.01),
+        "batch_size":    training_cfg.get("batch_size", 32),
+        "n_epochs":      training_cfg.get("n_epochs", 1),
+        "eval_interval": training_cfg.get("eval_interval", 200),
+        "local_steps":   training_cfg.get("local_steps", 1),
+    }
+
+    # build role-specific config keyed by hostname/address
+    node_configs = {}
+
+    # root PS
+    node_configs[_addr_key(root_addr)] = {
+        "role": Role.ROOT_PS,
+        "sync": raw.get("sync", False),
+        "bind_addr": root_addr,
+        "base_port": base_port,
+        "children_hostnames": [],  # filled below
+    }
+
+    all_worker_specs = {}  # hostname → {bw, cpu, parent_addr}
+
+    if "edge_servers" in raw:
+        for edge in raw["edge_servers"]:
+            edge_addr = edge["bind_addr"]
+            child_hostnames = [w["hostname"] for w in edge.get("workers", [])]
+            node_configs[_addr_key(edge_addr)] = {
+                "role": Role.EDGE_PS,
+                "sync": edge.get("sync", False),
+                "bind_addr": edge_addr,
+                "base_port": base_port,
+                "parent_addr": root_addr,
+                "children_hostnames": child_hostnames,
+            }
+            node_configs[_addr_key(root_addr)]["children_hostnames"].append(edge_addr)
+            for w in edge.get("workers", []):
+                all_worker_specs[w["hostname"]] = {
+                    "bw": w.get("bw"), "cpu": w.get("cpu"),
+                    "parent_addr": edge_addr,
+                }
+    elif "workers" in raw:
+        child_hostnames = [w["hostname"] for w in raw["workers"]]
+        node_configs[_addr_key(root_addr)]["children_hostnames"] = child_hostnames
+        for w in raw["workers"]:
+            all_worker_specs[w["hostname"]] = {
+                "bw": w.get("bw"), "cpu": w.get("cpu"),
+                "parent_addr": root_addr,
+            }
+
+    for whost, spec in all_worker_specs.items():
+        node_configs[whost] = {"role": Role.WORKER, **spec}
+
+    node_configs[_addr_key(eval_host)] = {
+        "role": Role.EVAL,
+        "eval_host": eval_host,
+        "eval_port": eval_port,
+        "root_addr": root_addr,
+        "base_port": base_port,
+    }
 
     return {
-        "central_server": central_server,
-        "edge_servers": edge_servers,
-        "workers": workers,
-        "parents": parents,
-        "children": children,
-        "sync": sync,
-        "bw_cpu_limits": specs,
+        "node_configs":             node_configs,
+        "root_addr":                root_addr,
+        "base_port":                base_port,
+        "eval_host":                eval_host,
+        "eval_port":                eval_port,
+        "eval_accuracy_threshold":  eval_accuracy_threshold,
+        "eval_time_limit_s":        eval_time_limit_s,
+        "training":                 training,
+        "worker_specs":             all_worker_specs,
     }
+
+
+def _addr_key(addr):
+    """Normalise address to a bare hostname/IP for dict key lookup."""
+    return addr.replace("tcp://", "").split(":")[0]
+
+
+def determine_role(this_hostname, topology):
+    """Match this process's hostname against the topology and return its config."""
+    key = _addr_key(this_hostname)
+    cfg = topology["node_configs"].get(key)
+    if cfg is None:
+        # also check bare hostname match (worker hostnames are not IP addresses)
+        cfg = topology["node_configs"].get(this_hostname)
+    if cfg is None:
+        raise RuntimeError(
+            f"Hostname {this_hostname!r} not found in config. "
+            f"Known keys: {list(topology['node_configs'].keys())}"
+        )
+    return cfg
 
 
 def run_cmd(cmd, check=False, capture_output=True):
@@ -359,11 +341,9 @@ def run_cmd(cmd, check=False, capture_output=True):
 
 def apply_bw_cpu_limits(bw_cpu_limits):
     # *4000 here because we have 4 cores
-    #log(f"{os.getpid()}")
     if bw_cpu_limits[0]:
         run_cmd("tc qdisc add dev eth0 root handle 1: htb default 1")
         run_cmd(f"tc class add dev eth0 parent 1: classid 1:1 htb rate {bw_cpu_limits[0]}")
-        # setup a virtual device through which to redirect incoming traffic
         run_cmd("modprobe ifb numifbs=1")
         run_cmd("ip link set dev ifb0 up")
         run_cmd("tc qdisc add dev eth0 handle ffff: ingress")
@@ -379,78 +359,17 @@ def apply_bw_cpu_limits(bw_cpu_limits):
         with open("/sys/fs/cgroup/train_cpu/cpu.max", "w") as f:
             f.write(str(f"{cpu_limit} 100000"))
 
+
 def remove_bw_cpu_limits():
-    # remove process from the cgroup, then rm the directory to clean up, delete ifb and tc rules
     run_cmd("tc qdisc del root dev eth0")
     run_cmd("tc qdisc del dev eth0 handle ffff: ingress")
     run_cmd("tc qdisc del root dev ifb0")
     run_cmd("ip link set dev ifb0 down")
     run_cmd("modprobe -r ifb")
 
-    run_cmd("echo 0 > /sys/fs/cgroup/train_cpu/cgroup.procs")
+    with open("/sys/fs/cgroup/train_cpu/cgroup.procs", "w") as f:
+        f.write("0")
     run_cmd("rmdir /sys/fs/cgroup/train_cpu")
-
-
-def build_topology(n_nodes, hierarchical=False, k=None):
-    assert n_nodes >= 1
-
-    parents = {}                                # maintain map from rank -> parent
-    children = {i: [] for i in range(n_nodes)}  # similarly, from rank -> children
-
-    central_server = 0
-    parents[central_server] = None
-
-    # -- flat topology --
-
-    if not hierarchical:
-       workers = list(range(1, n_nodes))  # since for now, we are just using rank 0 as central PS
-
-       for w in workers:
-           parents[w] = central_server
-           children[central_server].append(w)
-
-       return {"central_server": central_server,
-               "workers": workers,
-               "parents": parents,
-               "children": children}
-
-    # -- hierarchical topology --
-
-    if k is None:
-        k = max(1, int((n_nodes - 1)**0.5))  # choose number of clusters automatically if custom number not passed
-
-    edge_servers = list(range(1, min(k + 1, n_nodes)))
-    workers = list(range(1 + len(edge_servers), n_nodes))
-
-    for e in edge_servers:
-        parents[e] = central_server
-        children[central_server].append(e)
-
-    for i, w in enumerate(workers):
-        e = edge_servers[i % len(edge_servers)]
-        parents[w] = e
-        children[e].append(w)
-
-    return {"central_server": central_server,
-            "edge_servers": edge_servers,
-            "workers": workers,
-            "parents": parents,
-            "children": children}
-
-
-def get_role(rank, topology):
-    role = None
-
-    if rank == topology.get("central_server"):
-        role = Role.ROOT_PS
-    elif "edge_servers" in topology and rank in topology.get("edge_servers"):
-        role = Role.EDGE_PS
-    elif rank in topology.get("workers"):
-        role = Role.WORKER
-    else:
-        return Role.EVAL, None, None, None
-
-    return role, topology.get("parents")[rank], topology.get("children")[rank], topology.get("sync").get(rank, None)
 
 
 def log(msg, indent=0):
@@ -463,69 +382,56 @@ def log(msg, indent=0):
     global device_role
     assert device_role
 
+    # use last segment of hostname (e.g. "pi-worker-1" → "worker-1") for compact prefix
+    short_host = hostname.split("-", 1)[-1] if "-" in hostname else hostname
     prefix = (
         f"({timestamp}) "
-        f"{str(world_rank):>{len(str(world_size - 1))}} "
+        f"{short_host:<12} "
         f"[{device_role.name:<{8}}]  "
     )
 
-    indent_str = "    "*indent
+    indent_str = "    " * indent
 
     print(f"{prefix}{indent_str}{msg}", flush=True)
 
 
-def flatten_params(model):
-    params = [p.data.view(-1) for p in model.parameters()]
-    flat = torch.cat(params)
-    if flat.dtype != torch.float32:
-        flat = flat.float()
-    return flat.numpy()
-    # return flat.detach().cpu().numpy().astype(np.float32)
+class ParamSerializer:
+    """
+    Caches the model's parameter layout so that flatten/load operations
+    do not re-walk model.parameters() on every call.
+    """
 
+    def __init__(self, model):
+        layout = []
+        offset = 0
+        for p in model.parameters():
+            n = p.numel()
+            layout.append((p, offset, n))
+            offset += n
+        self._layout = layout
+        self.n_params = offset
 
-def load_params(model, flat_params):
-    flat_params_torch = torch.from_numpy(flat_params)
-    offset = 0
-    for p in model.parameters():
-        n = p.numel()
-        # p.data.copy_(
-        #     torch.from_numpy(flat_params[offset:(offset + n)])
-        #     .view_as(p)
-        # )
-        p.data.copy_(
-            flat_params_torch[offset:(offset + n)]
-            .view_as(p)
-            # .to(device=p.device, dtype=p.dtype)
-        )
-        offset += n
+    def flatten_params_into(self, out):
+        for p, off, n in self._layout:
+            src = p.data.view(-1)
+            if src.dtype != torch.float32:
+                src = src.float()
+            out[off:off + n] = src.detach().numpy()
 
+    def flatten_grads_into(self, out):
+        for p, off, n in self._layout:
+            if p.grad is None:
+                out[off:off + n] = 0.0
+            else:
+                src = p.grad.view(-1).detach()
+                if src.dtype != torch.float32:
+                    src = src.float()
+                out[off:off + n] = src.numpy()
 
-def flatten_grads(model):
-    # grads = [p.grad.view(-1) for p in model.parameters()]
-    # flat = torch.cat(grads)
-    # return flat.detach().cpu().numpy().astype(np.float32)
-
-    grads = [torch.zeros_like(p).view(-1) if p.grad is None else
-             p.grad.view(-1)
-             for p in model.parameters()]
-    flat = torch.cat(grads)
-    flat = flat.detach().cpu()
-    if flat.dtype != torch.float32:
-        flat = flat.float()
-    return flat.numpy()
-
-
-def load_grads(model, flat_grads):
-    offset = 0
-    for p in model.parameters():
-        n = p.numel()
-        grad_np = flat_grads[offset:(offset + n)].reshape(p.shape)
-        grad_t = torch.from_numpy(grad_np)
-        if p.grad is None:
-            p.grad = grad_t.clone()
-        else:
-            p.grad.copy_(grad_t)
-        offset += n
+    def load_params(self, flat):
+        flat_t = torch.from_numpy(flat)
+        for p, off, n in self._layout:
+            p.data.copy_(flat_t[off:off + n].view_as(p))
 
 
 def init_params(m):
@@ -539,29 +445,6 @@ def disable_state(m):
         m.track_running_stats = False
         m.running_mean = None
         m.running_var = None
-
-
-def load_mnist():
-    transform = torchvision.transforms.Compose([
-        torchvision.transforms.ToTensor(),
-        torchvision.transforms.Normalize((0.1307,), (0.3081,))
-    ])
-
-    train_ds = torchvision.datasets.MNIST(
-        root="/mnt/data",
-        train=True,
-        download=False,
-        transform=transform
-    )
-
-    test_ds = torchvision.datasets.MNIST(
-        root="/mnt/data",
-        train=False,
-        download=False,
-        transform=transform
-    )
-
-    return train_ds, test_ds
 
 
 def load_cifar10():
@@ -594,35 +477,6 @@ def load_cifar10():
     return train_ds, test_ds
 
 
-def cleanup_mpi_req(req):
-    req.Cancel()
-    try:
-        req.Cancel()
-    except MPI.Exception:
-        pass
-
-
-def cancel_recv_req(req):
-    if req is not None and req != MPI.REQUEST_NULL:
-        req.Cancel()
-        try:
-            MPI.Request.Wait(req)
-        except MPI.Exception:
-            pass
-
-
-def safe_wait_send_req(req, timeout=1.0):
-    if req is not None and req != MPI.REQUEST_NULL:
-        start_time = time.perf_counter()
-        while time.perf_counter() - start_time < timeout:
-            if req.Test():
-                return
-            time.sleep(0.01)
-
-        # forcefully cancel if request times out
-        req.Cancel()
-
-
 def collect_sys_metrics(collect_metrics, interval=0.04, quiet=False):
     collect_metrics.wait()
 
@@ -632,19 +486,25 @@ def collect_sys_metrics(collect_metrics, interval=0.04, quiet=False):
 
     t0 = time.perf_counter()
     tot_bytes = get_net_bytes()
+    psutil.cpu_percent()  # prime the baseline; first call always returns 0.0
     while collect_metrics.is_set():
         last_tot_bytes = tot_bytes
 
         # cpu = psutil.cpu_percent(min(interval, 0.1))
-        cpu = psutil.cpu_percent()  # TODO: is an interval needed here?
-        freq = psutil.cpu_freq().current
+        cpu = psutil.cpu_percent(interval=min(interval, 0.1))
+        freq_info = psutil.cpu_freq()
+        freq = freq_info.current if freq_info else float("nan")
         mem = psutil.virtual_memory().percent
-        temp = psutil.sensors_temperatures()["cpu_thermal"][0].current
+        temp_entries = psutil.sensors_temperatures().get("cpu_thermal", [None])
+        temp = temp_entries[0].current if temp_entries[0] else float("nan")
 
-        throttled_raw = run_cmd("vcgencmd get_throttled")
-        throttled_val = int(throttled_raw.split('=')[-1], 16)
-        throttled_now = (throttled_val >> 2) % 2   # if the pi is currently throttled
-        throttled_bef = (throttled_val >> 18) % 2  # if throttling has occured before
+        if shutil.which("vcgencmd") is not None:
+            throttled_raw = run_cmd("vcgencmd get_throttled")
+            throttled_val = int(throttled_raw.split('=')[-1], 16)
+            throttled_now = (throttled_val >> 2) % 2   # if the pi is currently throttled
+            throttled_bef = (throttled_val >> 18) % 2  # if throttling has occured before
+        else:
+            throttled_now = throttled_bef = float("nan")
 
         t1 = time.perf_counter()
         tot_bytes = get_net_bytes()
@@ -669,8 +529,9 @@ def collect_sys_metrics(collect_metrics, interval=0.04, quiet=False):
         now = time.perf_counter() - global_start_time
 
         if not quiet:
-            # time.sleep(world_rank*min(interval/world_size, 0.01))
-            time.sleep(world_rank*interval/world_size)
+            # stagger log output across processes using a hostname-derived offset
+            host_offset = (hash(hostname) & 0xFF) / 255.0
+            time.sleep(host_offset * interval)
             log(
                 "[METRICS]  "
                 f"t: {now} \t"
@@ -687,54 +548,51 @@ def collect_sys_metrics(collect_metrics, interval=0.04, quiet=False):
 
 # ----  role functions  ------------------------------------------------------+
 
-def run_evaluator(model, root, comm):
+def run_evaluator(pull_sock, push_sock, model, accuracy_threshold=0.90, time_limit_s=3600, batch_size=32):
     log("[EVALUATOR]")
 
     # -- load test data  --
-    # _, test_ds = load_mnist()
     _, test_ds = load_cifar10()
 
     test_loader = torch.utils.data.DataLoader(
         test_ds,
         batch_size=batch_size,
-        drop_last=False
+        drop_last=False,
+        num_workers=2,
+        pin_memory=False
     )
 
     loss_fn = torch.nn.CrossEntropyLoss()
 
     global global_state
-    timer = TimeTree(print_func=log, category_stack_ref=global_state["sections"])
+    timer = TimeTree(print_func=log)
 
-    flat_params = flatten_params(model)
-    packet_size = flat_params.size + 1
+    serializer  = ParamSerializer(model)
+    flat_params = np.empty(serializer.n_params, dtype=np.float32)
 
-    test_acc = 0
+    test_acc     = 0
     model_version = 0
-
-    accuracy_threshold = 0.90
-    # time_threshold = 1*60*60
-    time_threshold = 30
-
-    recv_buf = np.empty(packet_size, dtype=np.float32)
-    new_params = False
+    new_params   = False
 
     start_time = time.perf_counter()
     while True:
         # -- drain all parameter pushes from root to get newest version --
         with timer.measure("drain"):
             drained = 0
-            while comm.Iprobe(source=root, tag=Msg.EVAL):
-                comm.Recv(recv_buf, source=root, tag=Msg.EVAL)
-
+            while pull_sock.poll(timeout=0):
+                frames = pull_sock.recv_multipart()
+                # frames: [msg_type_byte, payload]
+                payload     = frames[1] if len(frames) > 1 else b''
+                packet      = np.frombuffer(payload, dtype=np.float32)
+                new_version = int(packet[0])
                 drained += 1
-                new_version = int(recv_buf[0])
 
                 if new_version > model_version:
                     model_version = new_version
-                    flat_params[:] = recv_buf[1:]
+                    flat_params[:] = packet[1:]
                     new_params = True
                 else:
-                    assert False
+                    log(f"WARNING: received non-monotonic eval version {new_version} (current {model_version}), skipping")
 
         if new_params:
             recv_time = time.perf_counter() - start_time
@@ -742,7 +600,7 @@ def run_evaluator(model, root, comm):
             log(f"Newest version received: {model_version}. Starting evaluation...")
 
             with timer.measure("deserialize_params"):
-                load_params(model, flat_params)
+                serializer.load_params(flat_params)
             new_params = False
 
             total_loss = 0.0
@@ -761,433 +619,65 @@ def run_evaluator(model, root, comm):
                         loss = loss_fn(y_pred, y_batch)
                         test_batch_size = X_batch.size(0)
 
-                        total_loss += loss.item()*test_batch_size
+                        total_loss += loss.item() * test_batch_size
                         total_samples += test_batch_size
 
-                test_acc = total_correct/total_samples
-                test_loss = total_loss/total_samples
+                test_acc  = total_correct / total_samples
+                test_loss = total_loss / total_samples
 
             done_time = time.perf_counter() - start_time
-            log('*'*100)
+            log('*' * 100)
             log(f"Evaluation (recv'd after {recv_time:.2f}s, done after {done_time:.2f}s): version {model_version}, accuracy: {test_acc:.2%}, loss: {test_loss:.4f}")
-            log('*'*100)
+            log('*' * 100)
 
-            if test_acc >= accuracy_threshold or done_time >= time_threshold:
-            # if True:
+            if test_acc >= accuracy_threshold or done_time >= time_limit_s:
                 log("sending STOP message...")
-                comm.Send(np.array([0], dtype=np.int32), dest=0, tag=Msg.STOP)
+                # drain any remaining eval pushes before signalling stop
+                while pull_sock.poll(timeout=0):
+                    pull_sock.recv_multipart()
+                push_sock.send_multipart([bytes([Msg.STOP]), b''])
                 break
 
         else:
-            # log(f"No updated parameters received")
-            time.sleep(0.5)
+            pull_sock.poll(timeout=500)   # wait up to 500 ms for new params
 
     log("evaluator terminating...")
+
+    pull_sock.setsockopt(zmq.LINGER, 0)
+    pull_sock.close()
+    push_sock.setsockopt(zmq.LINGER, 0)
+    push_sock.close()
+
     log("evaluator done")
 
 
-def run_parameter_server(model, children, evaluator, comm, sync=True):
-    rank = comm.Get_rank()
-    assert rank == 0
+def run_worker(dealer_sock, model, n_workers, batch_size=32, n_epochs=1, local_steps=1):
 
-    log(f"[{'SYNC' if sync else 'ASYNC'} PS]")
+    # -- registration: send hostname, get assigned worker_idx --
+    dealer_sock.send_multipart([bytes([Msg.REGISTER]), hostname.encode()])
+    frames    = dealer_sock.recv_multipart()
+    assert frames[0] == bytes([Msg.ASSIGN])
+    worker_idx = int(np.frombuffer(frames[1], dtype=np.int32)[0])
 
-    # -- initialize optimizer --
-    optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
+    # -- receive initial params --
+    frames = dealer_sock.recv_multipart()
+    assert frames[0] == bytes([Msg.PUSH_PARAMS])
+    init_packet   = np.frombuffer(frames[1], dtype=np.float32)
+    model_version = int(init_packet[0])
 
-    global global_state
-    timer = TimeTree(print_func=log, category_stack_ref=global_state["sections"])
+    log(f"[WORKER {worker_idx}] registered, initial version {model_version}, local_steps: {local_steps}")
 
-    # -- initialize global params --
-    model.apply(init_params)
-    model_version = 0
-
-    flat_params = flatten_params(model)
-
-    # -- pre-allocate buffers --
-    packet_size = flat_params.size + 1
-    child_packets = [
-        np.empty(packet_size, dtype=np.float32)  # maintain separate buffers to receive from each child
-        for _ in children
-    ]
-    send_packet = np.empty(packet_size, dtype=np.float32)
-    stop_buf = np.empty(1, dtype=np.int32)
-
-    # -- pre-post receives for grads pushed from children --
-    child_recv_reqs = [
-        comm.Irecv(child_packets[i], source=children[i], tag=Msg.PUSH_GRADS)
-        for i in range(len(children))
-    ]
-
-    send_reqs = []
-    stop_reqs = []
-
-    # -- push initial params --
-    # log("sending initial params")
-    send_packet[0] = model_version
-    send_packet[1:] = flat_params
-
-    for child in children:
-        dst = child
-        buf = send_packet.copy()
-        req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_PARAMS)
-        send_reqs.append((req, buf, dst))
-
-    stop_recv_req = comm.Irecv(stop_buf, source=evaluator, tag=Msg.STOP)
-
-    aggr_grads_buf = np.zeros(flat_params.size, dtype=np.float32)
-    total_weight = 0.0
-    n_updates = 0
-
-    # n_to_wait = max(1, len(children)//2)
-    n_to_wait = lambda: max(1, active_children//2)
-    eval_interval = 200
-
-    active_children = len(children)
-    children_done = set()  # keep track of children that have sent an update if synchronous
-    status = MPI.Status()
-
-    log("Starting training...")
-
-    timer.reset()
-    with timer.measure("train"):
-
-        while active_children > 0:
-            reqs = child_recv_reqs + [stop_recv_req]
-            with timer.measure("wait") as t:
-                idx = MPI.Request.Waitany(reqs)
-
-                if idx == MPI.UNDEFINED:
-                    log("UNDEFINED INDEX (this should not happen)")
-                    break
-
-                if idx == len(reqs) - 1:
-                    t["tag"] = "stop"
-                    log("Stop signal received, propagating to children")
-                    for child in children:
-                        buf = np.array([0], dtype=np.int32)
-                        req = comm.Isend(buf, dest=child, tag=Msg.STOP)
-                        stop_reqs.append((req, buf))
-                    break
-                else:
-                    t["tag"] = children[idx]
-
-            # otherwise, idx is one of child_recv_reqs
-
-            src = children[idx]
-            packet = child_packets[idx]
-
-            params_version = int(packet[0])
-            params_delta = packet[1:]
-            # params_delta = flat_params - params
-
-            # eta = 0.1
-            # eta = 1/len(children)
-            # flat_params = (1 - eta)*flat_params + eta*params
-            # flat_params -= learning_rate*params_delta
-            flat_params -= params_delta/active_children
-            model_version += 1
-
-            child_recv_reqs[idx] = comm.Irecv(child_packets[idx], source=src, tag=Msg.PUSH_GRADS)
-
-            send_packet[0] = model_version
-            send_packet[1:] = flat_params
-
-            if sync:
-                children_done.add(src)
-                # log(f"children done: {children_done}")
-                # -- send updated parameters back to children after receiving update from each --
-                if len(children_done) == active_children:
-                    # log("all children done, sending back updated model")
-                    for child in children_done:
-                        # with timer.measure("push_params") as t:  # TODO: good way to time actual sending time?
-                        dst = child 
-                        buf = send_packet.copy()
-                        req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_PARAMS)
-                        send_reqs.append((req, buf, dst))
-                        t["tag"] = child
-                    children_done.clear()
-
-            else:
-                # -- send updated parameters back to child --
-                # with timer.measure("push_params") as t:
-                dst = src
-                buf = send_packet.copy() 
-                req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_PARAMS)
-                send_reqs.append((req, buf, dst))
-                t["tag"] = src
-
-            if model_version % eval_interval == 0:
-            # if model_version == 1:
-                log(f"sending params to evaluator, version: {model_version}")
-                # with timer.measure("push_params") as t:
-                dst = evaluator
-                buf = send_packet.copy()
-                req = comm.Isend(buf, dest=dst, tag=Msg.EVAL)
-                send_reqs.append((req, buf, dst))
-                t["tag"] = "eval"
-
-            # -- clean up finished sends --
-            global_state["send_reqs_children"] = []
-            for i in reversed(range(len(send_reqs))):
-                req, buf, dst = send_reqs[i]
-                if req.Test():
-                    send_reqs.pop(i)
-                else:
-                    global_state["send_reqs_children"].append(dst)
-
-            global_state["n_child_send_reqs"] = len(send_reqs)
-
-    log("root ps terminating...")
-
-    log(f"waiting to send {len(stop_reqs)} stop signals...")
-    for req, _ in stop_reqs:
-        safe_wait_send_req(req, timeout=2.0)
-
-    for child in children:
-        while comm.Iprobe(source=child, tag=Msg.PUSH_GRADS):
-            comm.Recv(MPI.IN_PLACE, source=child, tag=Msg.PUSH_GRADS)
-
-    log("cancelling child recv reqs")
-    for req in child_recv_reqs:
-        cancel_recv_req(req)
-
-    log("safe waiting send reqs")
-    for req, _, _ in send_reqs:
-        safe_wait_send_req(req, timeout=0.5)
-        log("...")
-
-    log("root ps done cleaning up")
-
-    timer.print_tree()
-
-
-def run_edge_parameter_server(model, parent, children, comm, sync=True):
-
-    log(f"[{'SYNC' if sync else 'ASYNC'} EDGE PS] parent: {parent}")
+    serializer = ParamSerializer(model)
+    serializer.load_params(init_packet[1:])
 
     global global_state
-    timer = TimeTree(print_func=log, category_stack_ref=global_state["sections"])
-
-    flat_params = flatten_params(model)
-
-    # -- pre-allocate buffers --
-    packet_size = flat_params.size + 1
-    parent_packet = np.empty(packet_size, dtype=np.float32)
-    child_packets = [
-        np.empty(packet_size, dtype=np.float32)  # maintain separate buffers to receive from each child
-        for _ in children
-    ]
-    send_packet = np.empty(packet_size, dtype=np.float32)
-    stop_buf = np.empty(1, dtype=np.int32)
-
-    # -- pre-post receives for grads pushed from workers --
-    child_recv_reqs = [
-        comm.Irecv(child_packets[i], source=children[i], tag=Msg.PUSH_GRADS)
-        for i in range(len(children))
-    ]
-
-    parent_send_reqs = []
-    child_send_reqs = []
-    stop_reqs= []
-
-    # -- wait for initial params --
-    comm.Recv(parent_packet, source=parent, tag=Msg.PUSH_PARAMS)
-    model_version = int(parent_packet[0])
-    flat_params[:] = parent_packet[1:]
-    anchor_params = flat_params.copy()
-    # anchor_params = None
-    # model_version = -1
-
-    # -- push initial params to workers --
-    # log("sending out initial params")
-    for child in children:
-        dst = child
-        buf = parent_packet.copy()
-        req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_PARAMS)
-        child_send_reqs.append((req, buf, dst))
-
-    parent_recv_req = comm.Irecv(parent_packet, source=parent, tag=Msg.PUSH_PARAMS)
-
-    # -- pre-post receive for stop request from parent --
-    stop_recv_req = comm.Irecv(stop_buf, source=parent, tag=Msg.STOP)
-
-    aggr_grads_buf = np.zeros(flat_params.size, dtype=np.float32)
-    total_weight = 0.0  # accumulate weights applied to incoming grads for normalization
-    grads_versions = []
-    n_updates = 0
-
-    active_children = len(children)
-    children_done = set()  # keep track of children that have sent an update if synchronous
-    stop_flag = False
-    new_params = False
-    status = MPI.Status()
-
-    n_to_wait = lambda: max(1, active_children//2)
-    # n_to_wait = lambda: active_children
-
-    timer.reset()
-    with timer.measure("train"):
-        while active_children > 0:
-            reqs = child_recv_reqs + [parent_recv_req, stop_recv_req]
-            with timer.measure("wait") as t:
-                idx = MPI.Request.Waitany(reqs)
-
-                if idx == MPI.UNDEFINED:
-                    log("UNDEFINED INDEX (this should not happen)")
-                    break
-                elif idx == len(reqs) - 1:
-                    t["tag"] = "stop"
-                elif idx == len(reqs) - 2:
-                    t["tag"] = parent
-                else:
-                    t["tag"] = children[idx]
-
-            if idx == len(reqs) - 1:
-                log("Stop signal received, propagating to children")
-                for child in children:
-                    buf = np.array([0], dtype=np.int32)
-                    req = comm.Isend(buf, dest=child, tag=Msg.STOP)
-                    stop_reqs.append((req, buf))
-                break
-
-            elif idx == len(reqs) - 2:
-                model_version = int(parent_packet[0])
-                flat_params[:] = parent_packet[1:]
-                anchor_params = flat_params.copy()
-
-                if sync:
-                    for child in children:
-                        # with timer.measure("push_params") as t:
-                        dst = child
-                        buf = parent_packet.copy()
-                        req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_PARAMS)
-                        child_send_reqs.append((req, buf, dst))
-                        t["tag"] = child
-
-                parent_recv_req = comm.Irecv(parent_packet, source=parent, tag=Msg.PUSH_PARAMS)
-
-            else:
-                src = children[idx]
-                packet = child_packets[idx]
-
-                grads_version = int(packet[0])
-                grads = packet[1:]
-
-                # eta = 0.1
-                # eta = 1/len(children)
-                # flat_params = (1 - eta)*flat_params + eta*params
-                flat_params -= learning_rate*grads
-                n_updates += 1
-
-                child_recv_reqs[idx] = comm.Irecv(child_packets[idx], source=src, tag=Msg.PUSH_GRADS)
-
-                if sync:
-                    children_done.add(src)
-
-                    if len(children_done) == active_children:
-                        # -- send local parameter deltas to root after receiving update from each worker --
-                        # log("received update from each worker, sending up local model")
-                        send_packet[0] = model_version
-                        send_packet[1:] = anchor_params - flat_params  # send parameter deltas
-                        # with timer.measure("push_params") as t:
-                        dst = parent
-                        buf = send_packet.copy()
-                        req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_GRADS)
-                        parent_send_reqs.append((req, buf, dst))
-                        t["tag"] = parent
-                        children_done.clear()
-
-                else:
-                    # -- send updated parameters back to worker --
-                    # log("sending back updated params")
-                    send_packet[0] = model_version
-                    send_packet[1:] = flat_params
-                    # with timer.measure("push_params") as t:
-                    dst = src
-                    buf = send_packet.copy()
-                    req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_PARAMS)
-                    child_send_reqs.append((req, buf, dst))
-                    t["tag"] = src
-
-                    # -- push up local model deltas periodically --
-                    if n_updates >= n_to_wait():
-                        # log("received enough updates, sending up local model")
-                        send_packet[1:] = anchor_params - flat_params
-                        # with timer.measure("push_params") as t:
-                        dst = parent
-                        buf = send_packet.copy()
-                        req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_GRADS)
-                        parent_send_reqs.append((req, buf, dst))
-                        t["tag"] = src
-                        anchor_params = flat_params.copy()
-                        n_updates = 0
-
-            # -- clean up finished sends --
-            for i in reversed(range(len(parent_send_reqs))):
-                req, buf, dst = parent_send_reqs[i]
-                if req.Test():
-                    parent_send_reqs.pop(i)
-            global_state["send_reqs_children"] = []
-            for i in reversed(range(len(child_send_reqs))):
-                req, buf, dst = child_send_reqs[i]
-                if req.Test():
-                    child_send_reqs.pop(i)
-                else:
-                    global_state["send_reqs_children"].append(dst)
-                    # log(f"appended child {dst} to send reqs children")
-
-            global_state["n_parent_send_reqs"] = len(parent_send_reqs)
-            global_state["n_child_send_reqs"] = len(child_send_reqs)
-
-    log("edge ps terminating...")
-
-    log("cancelling parent recv req")
-    cancel_recv_req(parent_recv_req)
-    log("cancelling child recv reqs")
-    for req in child_recv_reqs:
-        cancel_recv_req(req)
-
-    log(f"waiting to send {len(stop_reqs)} stop signals...")
-    for req, _ in stop_reqs:
-        safe_wait_send_req(req, timeout=2.0)
-
-    log(f"cancelling {len(parent_send_reqs)} parent send reqs")
-    for req, _, _ in parent_send_reqs:
-        # safe_wait_send_req(req, timeout=0.5)
-        cleanup_mpi_req(req)
-        log("...")
-
-    log(f"safe waiting {len(child_send_reqs)} child send reqs")
-    for req, _, _ in child_send_reqs:
-        safe_wait_send_req(req, timeout=0.5)
-        log("...")
-
-    log("edge ps done cleaning up")
-
-    timer.print_tree()
-
-
-def run_worker(model, parent, comm, n_workers, worker_idx):
-
-    log(f"[WORKER {worker_idx}] parent: {parent}")
-
-    global global_state
-    timer = TimeTree(print_func=log, category_stack_ref=global_state["sections"])
+    timer = TimeTree(print_func=log)
 
     # -- load datasets --
-    # train_ds, test_ds = load_mnist()
     train_ds, test_ds = load_cifar10()
 
     train_sampler = torch.utils.data.distributed.DistributedSampler(
         train_ds,
-        num_replicas=n_workers,
-        rank=worker_idx,
-        shuffle=True
-    )
-
-    test_sampler = torch.utils.data.distributed.DistributedSampler(
-        test_ds,
         num_replicas=n_workers,
         rank=worker_idx,
         shuffle=True
@@ -1199,38 +689,21 @@ def run_worker(model, parent, comm, n_workers, worker_idx):
         batch_size=batch_size,
         sampler=train_sampler,
         drop_last=True,
-    )
-
-    test_loader = torch.utils.data.DataLoader(
-        test_ds,
-        batch_size=batch_size,
-        sampler=test_sampler,
-        drop_last=False,
+        num_workers=2,
+        pin_memory=False,
     )
 
     # -- define loss function --
     loss_fn = torch.nn.CrossEntropyLoss()
 
-    # -- initialize optimizer --
-    optimizer = torch.optim.SGD(model.parameters(), lr=learning_rate)
+    # -- pre-allocate send buffer --
+    packet_size = serializer.n_params + 1
+    grad_buf    = np.empty(packet_size, dtype=np.float32)
 
-    # -- pre-allocate buffers --
-    packet_size = flatten_params(model).size + 1
-    recv_packet = np.empty(packet_size, dtype=np.float32)
-    send_packet = np.empty(packet_size, dtype=np.float32)
-    stop_buf = np.empty(1, dtype=np.int32)
-
-    param_recv_req = comm.Irecv(recv_packet, source=parent, tag=Msg.PUSH_PARAMS)
-    stop_recv_req = comm.Irecv(stop_buf, source=parent, tag=Msg.STOP)
-    send_req = None
-
-    model_version = -1
     stop_flag = False
-
     epoch = 0
-    # for epoch in range(n_epochs):
+
     while True:
-        # timer.reset()
         log(f"Epoch {epoch + 1}/{n_epochs}")
         with timer.measure("epoch"):
 
@@ -1238,78 +711,70 @@ def run_worker(model, parent, comm, n_workers, worker_idx):
             model.train()
 
             with timer.measure("batch"):
+                local_step = 0
                 for batch_idx, (X_batch, y_batch) in enumerate(train_loader):
-                    with timer.measure("wait_recv"):
-                        idx = MPI.Request.Waitany([param_recv_req, stop_recv_req])
 
-                    if idx == MPI.UNDEFINED:
-                        log("UNDEFINED INDEX (this should not happen)")
-                        stop_flag = True
-                        break
+                    # fetch fresh params from PS at start of each local window
+                    if local_step == 0:
+                        with timer.measure("wait_recv"):
+                            # poll blocks until a message arrives
+                            dealer_sock.poll()
+                            frames    = dealer_sock.recv_multipart()
+                            msg_type  = frames[0]
+                            payload   = frames[1] if len(frames) > 1 else b''
 
-                    if idx == 1:
-                        log("Stop signal received, stopping training loop")
-                        stop_flag = True
-                        break
+                        if msg_type == bytes([Msg.STOP]):
+                            log("Stop signal received, stopping training loop")
+                            stop_flag = True
+                            break
 
-                    model_version = int(recv_packet[0])
-                    load_params(model, recv_packet[1:])
-
-                    param_recv_req = comm.Irecv(recv_packet, source=parent, tag=Msg.PUSH_PARAMS)
+                        assert msg_type == bytes([Msg.PUSH_PARAMS])
+                        packet = np.frombuffer(payload, dtype=np.float32)
+                        model_version = int(packet[0])
+                        serializer.load_params(packet[1:])
+                        model.zero_grad()
 
                     with timer.measure("step"):
                         step_start = time.perf_counter()
 
-                        # -- forward pass --
                         y_pred = model(X_batch)
                         loss = loss_fn(y_pred, y_batch)
 
                         predicted = torch.argmax(y_pred, 1)
                         correct = (predicted == y_batch).sum().item()
-                        train_accuracy = correct/X_batch.size(0)
+                        train_accuracy = correct / X_batch.size(0)
 
-                        # -- backward pass --
-                        model.zero_grad()
+                        # accumulate gradients across local steps
                         loss.backward()
-
-                        # # -- update parameters --
-                        # optimizer.step()
-                        # optimizer.zero_grad()
 
                         step_time = time.perf_counter() - step_start
 
-                    if send_req is not None:
-                        with timer.measure("wait_send"):
-                            send_req[0].Wait()
+                    local_step += 1
 
-                    global_state["n_parent_send_reqs"] = 0
+                    # push accumulated gradients after local_steps micro-steps
+                    if local_step == local_steps:
+                        with timer.measure("serialize_grads"):
+                            grad_buf[0] = model_version
+                            serializer.flatten_grads_into(grad_buf[1:])
 
-                    with timer.measure("serialize_grads"):
-                        send_packet[0] = model_version
-                        send_packet[1:] = flatten_grads(model)
-
-                    # with timer.measure("push_grads"):
-                    dst = parent
-                    buf = send_packet.copy()
-                    req = comm.Isend(buf, dest=dst, tag=Msg.PUSH_GRADS)
-                    send_req = (req, buf, dst)
-
-                    global_state["n_parent_send_reqs"] = 1
+                        dealer_sock.send_multipart([bytes([Msg.PUSH_GRADS]), grad_buf.tobytes()])
+                        local_step = 0
 
                     if (batch_idx + 1) % 50 == 0:
-                        # samples_processed = batch_idx*X_batch.size(0)
-                        # samples_total = len(train_loader.dataset)
-
                         log(
                             f"batch: {batch_idx + 1:4d}/{len(train_loader)}  {(batch_idx + 1)/len(train_loader):.0%}  \t"
-                            # f"samples: {samples_processed:6d}/{samples_total} ({samples_processed/samples_total}:.0%})  \t"
-                            # f"labels: {y_batch.tolist()}  \t"
                             f"step time: {step_time:.6f}s  \t"
                             f"train accuracy: {train_accuracy:.4f}  \t"
                             f"loss: {loss.item():.4f}  \t"
                             f"model version: {model_version}  \t",
                             indent=1
                         )
+
+                # flush any partially-accumulated gradients at epoch end
+                if not stop_flag and local_step > 0:
+                    grad_buf[0] = model_version
+                    serializer.flatten_grads_into(grad_buf[1:])
+                    dealer_sock.send_multipart([bytes([Msg.PUSH_GRADS]), grad_buf.tobytes()])
 
         timer.print_tree()
 
@@ -1319,19 +784,23 @@ def run_worker(model, parent, comm, n_workers, worker_idx):
         epoch += 1
 
     log("worker terminating...")
-
-    cancel_recv_req(param_recv_req)
-
-    log("safe waiting send req")
-    if send_req is not None:
-        req, buf, dst = send_req
-        safe_wait_send_req(req)
-
+    dealer_sock.setsockopt(zmq.LINGER, 0)
+    dealer_sock.close()
     log("worker done cleaning up")
 
 
 def main():
-    print(f"({hostname}) Rank {world_rank}/{world_size - 1}")
+    global device_role, global_start_time
+
+    topology  = build_topology_from_yaml(config_file)
+    role_cfg  = determine_role(hostname, topology)
+    role      = role_cfg["role"]
+    training  = topology["training"]
+
+    device_role       = role
+    global_start_time = time.perf_counter()
+
+    log(f"({hostname}) starting as {role.name}")
 
     # model = LeNet()
     # model = LeNetCIFAR()
@@ -1340,47 +809,105 @@ def main():
     # model = AlexNetCIFAR()
     model.apply(disable_state)
 
-    # TODO: fix hierarchical being fixed and config only being hierarchical
-
-    # topology = build_topology(world_size, hierarchical=True)
-    topology = build_topology_from_yaml(config_file, world_size)
-
-    role, parent, children, sync = get_role(world_rank, topology)
-
-    global device_role
-    device_role = role
-
-    n_workers = len(topology.get("workers"))
-    worker_comm = world.Create(world.Get_group().Incl(topology.get("workers")))
+    serializer = ParamSerializer(model)
+    ctx = zmq.Context()
 
     collect_metrics = threading.Event()
-    monitor_thread = threading.Thread(target=collect_sys_metrics, args=(collect_metrics,))
+    monitor_thread  = threading.Thread(target=collect_sys_metrics, args=(collect_metrics,))
     monitor_thread.start()
     collect_metrics.set()
 
     remove_bw_cpu_limits()
+
+    base_port = topology["base_port"]
+    eval_host = topology["eval_host"]
+    eval_port = topology["eval_port"]
+    root_addr = topology["root_addr"]
+
     match role:
         case Role.ROOT_PS:
-            run_parameter_server(model, children, world_size - 1, world, sync=sync)
+            router = ctx.socket(zmq.ROUTER)
+            router.bind(f"tcp://*:{base_port}")
+            stop_pull = ctx.socket(zmq.PULL)
+            stop_pull.bind(f"tcp://*:{base_port + 1}")
+            eval_push = ctx.socket(zmq.PUSH)
+            eval_push.connect(f"tcp://{eval_host}:{eval_port}")
+            ParameterServer(
+                model=model,
+                children_hostnames=role_cfg["children_hostnames"],
+                sync=role_cfg["sync"],
+                router_sock=router,
+                stop_sock=stop_pull,
+                eval_push_sock=eval_push,
+                serializer=serializer,
+                init_params=init_params,
+                parent=None,
+                lr=training["learning_rate"],
+                eval_interval=training["eval_interval"],
+                global_state=global_state,
+                log=log,
+            ).run()
 
         case Role.EDGE_PS:
-            run_edge_parameter_server(model, parent, children, world, sync=sync)
+            router = ctx.socket(zmq.ROUTER)
+            router.bind(f"tcp://*:{base_port}")
+            dealer = ctx.socket(zmq.DEALER)
+            dealer.setsockopt(zmq.IDENTITY, hostname.encode())
+            dealer.connect(f"tcp://{role_cfg['parent_addr']}:{base_port}")
+            ParameterServer(
+                model=model,
+                children_hostnames=role_cfg["children_hostnames"],
+                sync=role_cfg["sync"],
+                router_sock=router,
+                dealer_sock=dealer,
+                serializer=serializer,
+                init_params=init_params,
+                parent=role_cfg["parent_addr"],
+                lr=training["learning_rate"],
+                eval_interval=training["eval_interval"],
+                global_state=global_state,
+                log=log,
+            ).run()
 
         case Role.WORKER:
-            worker_idx = worker_comm.Get_rank()
-            apply_bw_cpu_limits(topology.get("bw_cpu_limits").get(world_rank))
-            run_worker(model, parent, world, n_workers, worker_idx)
+            spec = role_cfg
+            apply_bw_cpu_limits([spec.get("bw"), spec.get("cpu")])
+            all_workers = [
+                w for edge in topology.get("edge_servers_raw", [])
+                for w in edge.get("workers", [])
+            ] or list(topology.get("worker_specs", {}).keys())
+            n_workers = len(topology["worker_specs"])
+            dealer = ctx.socket(zmq.DEALER)
+            dealer.setsockopt(zmq.IDENTITY, hostname.encode())
+            dealer.connect(f"tcp://{spec['parent_addr']}:{base_port}")
+            run_worker(
+                dealer_sock=dealer,
+                model=model,
+                n_workers=n_workers,
+                batch_size=training["batch_size"],
+                n_epochs=training["n_epochs"],
+                local_steps=training["local_steps"],
+            )
 
         case Role.EVAL:
-            run_evaluator(model, 0, world)
+            pull = ctx.socket(zmq.PULL)
+            pull.bind(f"tcp://*:{eval_port}")
+            push = ctx.socket(zmq.PUSH)
+            push.connect(f"tcp://{root_addr}:{base_port + 1}")
+            run_evaluator(
+                pull_sock=pull,
+                push_sock=push,
+                model=model,
+                accuracy_threshold=topology["eval_accuracy_threshold"],
+                time_limit_s=topology["eval_time_limit_s"],
+                batch_size=training["batch_size"],
+            )
 
     log("returned from role function")
-    world.Barrier()
     collect_metrics.clear()
     monitor_thread.join()
     remove_bw_cpu_limits()
-
-    # TODO: clean up the interfaces and modularize everything
+    ctx.term()
 
 
 if __name__ == "__main__":
