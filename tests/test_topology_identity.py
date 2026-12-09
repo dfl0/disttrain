@@ -21,6 +21,22 @@ def flat():
 
 
 class TopologyIdentityTests(unittest.TestCase):
+    def test_worker_delay_configuration(self):
+        raw = flat()
+        self.assertEqual(build_topology(raw)["node_configs"]["worker-1"]["delay_s"], 0.0)
+        raw["nodes"][2]["delay_s"] = 0.05
+        self.assertEqual(build_topology(raw)["node_configs"]["worker-1"]["delay_s"], 0.05)
+        for value in (-1, True, "0.05", None, float("nan"), float("inf")):
+            raw["nodes"][2]["delay_s"] = value
+            with self.assertRaises(ValueError):
+                build_topology(raw)
+        raw["nodes"][2].pop("delay_s")
+        for index in (0, 1):
+            raw["nodes"][index]["delay_s"] = 0
+            with self.assertRaises(ValueError):
+                build_topology(raw)
+            raw["nodes"][index].pop("delay_s")
+
     def test_metric_recording_controls(self):
         self.assertEqual(build_topology(flat())['metrics'],
                          dict(enabled=True, update_every=1, measure_overhead=True, trace_duration_s=0))

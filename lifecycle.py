@@ -196,6 +196,18 @@ class Lifecycle:
             self._handle()
         self._milliseconds(self.deadline)
 
+    def delay(self, seconds):
+        end = time.monotonic() + seconds
+        while True:
+            self.check()
+            now = time.monotonic()
+            remaining = end - now
+            if remaining <= 0:
+                return
+            if self.deadline is not None:
+                remaining = min(remaining, self.deadline - now)
+            self.socket.poll(max(0, math.ceil(remaining * 1000)))
+
     def wait(self, sockets, *, event=zmq.POLLIN, deadline=None):
         """Wait for readiness, not a periodic check. Bound by the current phase."""
         if self.deadline is not None:

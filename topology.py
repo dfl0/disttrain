@@ -95,6 +95,12 @@ def build_topology(raw):
                 if listener in listeners:
                     raise ValueError(f'conflicting listener on deployment host {host!r}, port {port}')
                 listeners.add(listener)
+        if role == "worker":
+            delay = cfg.setdefault("delay_s", 0.0)
+            if type(delay) not in (int, float) or not math.isfinite(delay) or delay < 0:
+                raise ValueError(f"{node_id}: delay_s must be finite and nonnegative")
+        elif "delay_s" in cfg:
+            raise ValueError(f"{node_id}: only workers support delay_s")
         nodes[node_id] = cfg
     roots = [cfg for cfg in nodes.values() if cfg['role'] == 'root_ps']
     evals = [cfg for cfg in nodes.values() if cfg['role'] == 'eval']

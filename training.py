@@ -1,5 +1,6 @@
 """Worker and evaluator loops using ZeroMQ sockets and shared message framing."""
 import time
+import math
 import numpy as np
 from data import load_datasets, limit_dataset, build_train_loader
 from protocol import ParamSerializer, Msg, decode_packet, decode_assignment, encode_packet, encode_version
@@ -176,10 +177,13 @@ def run_evaluator(pull_sock, push_sock, model, accuracy_threshold=0.90, time_lim
 
 def run_worker(dealer_sock, model, n_workers, batch_size=32, n_epochs=1, local_steps=1,
                *, worker_rank, seed=0, log, node_id, lifecycle=None, data_root="/mnt/data", download=False,
-               dataset_name="cifar10", sample_limit=None, num_workers=2, mode="sync", trace=False, recorder=None):
+               dataset_name="cifar10", sample_limit=None, num_workers=2, mode="sync", trace=False, recorder=None,
+               delay_s=0.0):
     import torch
     send = send_message if lifecycle is None else lifecycle.send
     receive = receive_message if lifecycle is None else lifecycle.receive
+    if type(delay_s) not in (int, float) or not math.isfinite(delay_s) or delay_s < 0:
+        raise ValueError("delay_s must be finite and nonnegative")
     if type(n_epochs) is not int or n_epochs <= 0 or type(local_steps) is not int or local_steps <= 0:
         raise ValueError('epochs and local steps must be positive integers')
     torch.manual_seed(seed + worker_rank)
@@ -236,6 +240,12 @@ def run_worker(dealer_sock, model, n_workers, batch_size=32, n_epochs=1, local_s
             produced['partial_samples'] = 0
             payload = (encode_async_gradients(request, [(worker_rank, request, source_version, samples)], gradients)
                        if asynchronous else encode_packet(expected_version, gradients, samples))
+        if delay_s > 0:
+            with trace_span(recorder, "worker_delay", request=request):
+                if lifecycle:
+                    lifecycle.delay(delay_s)
+                else:
+                    time.sleep(delay_s)
         if asynchronous and lifecycle:
             lifecycle.begin_round()
         with trace_span(recorder, 'send_gradients', request=request):

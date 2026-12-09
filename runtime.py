@@ -267,6 +267,7 @@ def main(config_file, *, node_id, metrics_dir=None):
                     log=log,
                     node_id=node_id,
                     lifecycle=lifecycle,
+                    delay_s=role_cfg["delay_s"],
                 )
 
             case Role.EVAL:

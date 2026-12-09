@@ -10,6 +10,60 @@ from lifecycle import Lifecycle, RunStopped, RunFailed, failure_report, merge_re
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_delay_completion_and_progress_deadline(self):
+        context = zmq.Context()
+        control = context.socket(zmq.DEALER)
+        try:
+            run = Lifecycle(control, "worker", "root", ["root", "worker"], "eval",
+                            dict(startup_s=2, training_s=None, shutdown_s=1))
+            run.begin_round()
+            started = time.monotonic()
+            run.delay(0.02)
+            self.assertGreaterEqual(time.monotonic() - started, 0.02)
+            self.assertIsNone(run.deadline)
+            run.deadline = time.monotonic() + 0.02
+            deadline = run.deadline
+            with self.assertRaises(TimeoutError):
+                run.delay(2)
+            self.assertEqual(run.deadline, deadline)
+        finally:
+            context.destroy(linger=0)
+
+    def test_stop_interrupts_delay(self):
+        context = zmq.Context()
+        ready = threading.Event()
+
+        def stop_worker():
+            root = context.socket(zmq.ROUTER)
+            root.setsockopt(zmq.RCVTIMEO, 2000)
+            root.bind("inproc://delay-stop")
+            ready.set()
+            try:
+                identity, _ = root.recv_multipart()
+                time.sleep(0.02)
+                root.send_multipart([identity, b"STOP", b""])
+            finally:
+                root.close(0)
+
+        thread = threading.Thread(target=stop_worker)
+        thread.start()
+        control = context.socket(zmq.DEALER)
+        try:
+            self.assertTrue(ready.wait(2))
+            control.connect("inproc://delay-stop")
+            run = Lifecycle(control, "worker", "root", ["root", "worker"], "eval",
+                            dict(startup_s=2, training_s=None, shutdown_s=1))
+            run.begin_round()
+            control.send(b"ready")
+            started = time.monotonic()
+            with self.assertRaises(RunStopped):
+                run.delay(2)
+            self.assertTrue(run.stop_received)
+            self.assertLess(time.monotonic() - started, 1)
+        finally:
+            thread.join(3)
+            context.destroy(linger=0)
+
     def test_failure_takes_precedence_over_interruption(self):
         interrupted = failure_report('worker: Ctrl+C', interrupted=True)
         failed = failure_report('eval: invalid tensor')
