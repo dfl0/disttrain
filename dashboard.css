@@ -1,0 +1,177 @@
+/* shared dashboard spacing and type scale */
+:root {
+    --dt-space-1: 4px;
+    --dt-space-2: 8px;
+    --dt-space-3: 12px;
+    --dt-space-4: 16px;
+    --dt-space-6: 24px;
+    --dt-heading-size: 26px;
+    --dt-control-height: 32px;
+    --dt-body-size: 14px;
+    --dt-label-size: 13px;
+    --dt-line-height: 1.35;
+    --dt-option-line: calc(var(--dt-body-size) * var(--dt-line-height));
+    --dt-scroll-fade: 24px;
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar),
+:is(.st-key-ui-main, .st-key-ui-sidebar) [data-testid="stVerticalBlock"] {
+    gap: var(--dt-space-2);
+}
+/* Streamlit prose wrappers compensate for the native 1rem paragraph margin */
+:is(.st-key-ui-main, .st-key-ui-sidebar) :is([data-testid="stMarkdown"], [data-testid="stCaptionContainer"]) p {
+    line-height: var(--dt-line-height);
+    margin: 0 0 1rem;
+    font-size: var(--dt-body-size);
+}
+.st-key-ui-main h1 {
+    font-size: var(--dt-heading-size);
+    line-height: 1.2;
+    padding-block: 0 var(--dt-space-3);
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) :is(button, [data-testid="stWidgetLabel"], [data-testid="stAlert"]) p {
+    margin: 0;
+    line-height: var(--dt-line-height);
+    font-size: var(--dt-body-size);
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) :is([data-testid="stButton"], [data-testid="stButtonGroup"]) button {
+    min-height: var(--dt-control-height);
+    padding: var(--dt-space-1) var(--dt-space-3);
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) :is([data-testid="stTextInputRootElement"], [data-testid="stNumberInputContainer"], [data-testid="stSelectbox"] .react-aria-ComboBox > [role="group"]) {
+    min-height: var(--dt-control-height);
+    height: var(--dt-control-height);
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) :is([data-testid="stTextInputField"], [data-testid="stNumberInputField"], [data-testid="stSelectbox"] input) {
+    min-height: 0;
+    height: 100%;
+    padding-block: var(--dt-space-1);
+    font-size: var(--dt-body-size);
+    line-height: var(--dt-line-height);
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) [data-testid="stTextInputField"] {
+    box-sizing: border-box;
+    padding-block: 0;
+    line-height: normal;
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) :is([data-testid="stTextInput"], [data-testid="stSelectbox"], [data-testid="stNumberInput"]) [data-testid="stWidgetLabel"] {
+    margin-bottom: var(--dt-space-1);
+    min-height: 0;
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) :is([data-testid="stCheckbox"], [data-testid="stToggle"]) [data-testid="stWidgetLabel"] {
+    margin: 0;
+    min-height: 0;
+}
+[class*="st-key-ui-checklist-"] {
+    margin: 0;
+}
+.st-key-ui-sidebar [class*="st-key-ui-checklist-"] {
+    margin-top: var(--dt-space-4);
+    margin-bottom: var(--dt-space-2);
+}
+[class*="st-key-checklist-scroll-"], [class*="st-key-checklist-open-"] {
+    gap: var(--dt-space-1) !important;
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) [data-testid="stCheckbox"] label {
+    min-height: 28px;
+    padding-block: 2px;
+    align-items: flex-start;
+}
+:is([class*="st-key-checklist-open-"], [class*="st-key-checklist-scroll-"]) [data-testid="stCheckbox"] label {
+    --row-accent: var(--st-primary-color, #ff4b4b);
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 0;
+    padding: var(--dt-space-1);
+    border-radius: var(--dt-space-2);
+}
+:is([class*="st-key-checklist-open-"], [class*="st-key-checklist-scroll-"]) [data-testid="stCheckbox"] label:has(input:checked) {
+    background: color-mix(in srgb, var(--row-accent) 16%, transparent);
+}
+@media (hover: hover) {
+    :is([class*="st-key-checklist-open-"], [class*="st-key-checklist-scroll-"]) [data-testid="stCheckbox"] label:hover {
+        background: color-mix(in srgb, currentColor 6%, transparent);
+    }
+    :is([class*="st-key-checklist-open-"], [class*="st-key-checklist-scroll-"]) [data-testid="stCheckbox"] label:hover:has(input:checked) {
+        background: color-mix(in srgb, var(--row-accent) 23%, transparent);
+    }
+}
+:is([class*="st-key-checklist-open-"], [class*="st-key-checklist-scroll-"]) [data-testid="stCheckbox"] label:has(input:focus-visible) {
+    outline: 1px solid var(--row-accent);
+    outline-offset: -1px;
+}
+/* center each mark on the first text line, including wrapped labels */
+:is(.st-key-ui-main, .st-key-ui-sidebar) [data-testid="stCheckbox"] label > div:has(+ [data-testid="stWidgetLabel"]),
+.st-key-inspect-run-picker [data-testid="stRadioOption"] > div > div:first-child {
+    --mark-size: 1rem;
+    box-sizing: border-box;
+    height: var(--mark-size);
+    width: var(--mark-size);
+    margin-top: calc((var(--dt-option-line) - var(--mark-size)) / 2);
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) [data-testid="stWidgetLabel"] :is([data-testid="stMarkdownContainer"], p),
+.st-key-inspect-run-picker [data-testid="stRadioOption"] p {
+    margin: 0;
+    line-height: var(--dt-option-line);
+    font-size: var(--dt-body-size);
+}
+:is(.st-key-ui-main, .st-key-ui-sidebar) [data-testid="stWidgetLabel"] [data-testid="stTooltipIcon"] {
+    height: var(--dt-option-line);
+    align-items: center;
+}
+:is(.st-key-run-query, .st-key-inspect-query) [data-testid="InputInstructions"] {
+    display: none;
+}
+/* remove inline baseline space inside button labels */
+:is(.st-key-ui-main, .st-key-ui-sidebar) button [data-testid="stMarkdownContainer"],
+:is(.st-key-ui-main, .st-key-ui-sidebar) button [data-testid="stMarkdownContainer"] p {
+    display: block;
+    line-height: var(--dt-line-height);
+}
+/* alert content uses its own negative-margin wrapper, unlike standalone prose */
+:is(.st-key-ui-main, .st-key-ui-sidebar) [data-testid="stAlert"] [data-testid="stMarkdownContainer"] {
+    margin-bottom: 0;
+}
+.st-key-ui-sidebar [class*="st-key-ui-section-"] {
+    margin-top: var(--dt-space-4);
+}
+[class*="st-key-ui-panel-"] {
+    margin-bottom: var(--dt-space-3);
+}
+.st-key-ui-config-summary {
+    display: flex;
+    flex-direction: column;
+    gap: var(--dt-space-2);
+}
+.config-key {
+    display: flex;
+    align-items: baseline;
+    gap: var(--dt-space-2);
+}
+.config-key span {
+    flex: 0 0 24px;
+    height: 3px;
+    align-self: start;
+    margin-top: 0.65em;
+}
+@supports (animation-timeline: scroll(self block)) {
+    [class*="st-key-checklist-scroll-"] {
+        animation: checklist-edges linear both;
+        animation-timeline: scroll(self block);
+    }
+    @keyframes checklist-edges {
+        0% { mask-image: linear-gradient(to bottom, black 0, black calc(100% - var(--dt-scroll-fade)), transparent 100%); }
+        1%, 99% { mask-image: linear-gradient(to bottom, transparent 0, black var(--dt-scroll-fade), black calc(100% - var(--dt-scroll-fade)), transparent 100%); }
+        100% { mask-image: linear-gradient(to bottom, transparent 0, black var(--dt-scroll-fade), black 100%); }
+    }
+}
+
+.st-key-inspect-run-picker [data-testid="stRadioGroup"] {
+    gap: var(--dt-space-2);
+}
+.st-key-inspect-run-picker [data-testid="stRadioOption"] > div {
+    align-items: flex-start;
+}
+.st-key-inspect-run-picker [data-testid="stRadioOption"] p {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
