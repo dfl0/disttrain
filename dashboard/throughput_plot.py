@@ -6,9 +6,9 @@ from math import ceil, floor, log10
 import pandas as pd
 import streamlit as st
 
-from chart_colors import PALETTE
-from line_charts import LEGEND, PLOT_LEFT, ZOOM_EMPHASIS, chart_title, render_lines, time_axis
-from analysis import config_description, condition_key, interval_points, policy_label, worker_delays
+from dashboard.chart_colors import PALETTE
+from dashboard.line_charts import LEGEND, PLOT_LEFT, ZOOM_EMPHASIS, chart_title, render_lines, time_axis
+from dashboard.analysis import config_description, condition_key, interval_points, policy_label, worker_delays
 
 X = "Root training elapsed (s)"
 Y = "Training throughput (samples/s)"

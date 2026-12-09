@@ -5,9 +5,9 @@ import tempfile
 import threading
 import time
 import unittest
-from metrics import MetricsRecorder
-from runtime import RuntimeContext, collect_sys_metrics
-from protocol import Role
+from disttrain.metrics import MetricsRecorder
+from disttrain.runtime import RuntimeContext, collect_sys_metrics
+from disttrain.protocol import Role
 
 
 class MetricsTests(unittest.TestCase):

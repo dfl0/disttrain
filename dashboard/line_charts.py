@@ -5,8 +5,8 @@ from html import escape
 import pandas as pd
 import streamlit as st
 
-from analysis import condition_key, config_description, interval_points, resource_windows
-from analysis_plots import AXES, METRICS, ROLE_DASHES, chart_title
+from dashboard.analysis import condition_key, config_description, interval_points, resource_windows
+from dashboard.analysis_plots import AXES, METRICS, ROLE_DASHES, chart_title
 
 HEIGHT = 380
 PLOT_LEFT = 64

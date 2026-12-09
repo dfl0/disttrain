@@ -10,11 +10,11 @@ import unittest
 import yaml
 import zmq
 
-from clock_alignment import ClockAlignment
-from export_trace import build_trace
-from analysis import read_run
-from lifecycle import Lifecycle, RunStopped
-from metrics import MetricsRecorder
+from tools.clock_alignment import ClockAlignment
+from tools.export_trace import build_trace
+from dashboard.analysis import read_run
+from disttrain.lifecycle import Lifecycle, RunStopped
+from disttrain.metrics import MetricsRecorder
 
 
 class ClockTests(unittest.TestCase):

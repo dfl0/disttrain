@@ -9,9 +9,9 @@ from unittest.mock import patch
 import yaml
 from streamlit.testing.v1 import AppTest
 
-from analysis import condition_key, condition_summary
-from analysis_plots import baseline_plot
-from line_charts import resource_plot
+from dashboard.analysis import condition_key, condition_summary
+from dashboard.analysis_plots import baseline_plot
+from dashboard.line_charts import resource_plot
 
 
 class DashboardTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class DashboardTests(unittest.TestCase):
                    resources=[dict(node="root", t_s=1, process_rss_bytes=2**20)])
         before = copy.deepcopy(run)
         args = ({("run", "root")}, {condition_key(run["config"], run["summary"]): "#abc"}, None, (0, 60), 0)
-        with patch("line_charts.st.echarts_chart") as chart, patch("line_charts.st.info"):
+        with patch("dashboard.line_charts.st.echarts_chart") as chart, patch("dashboard.line_charts.st.info"):
             resource_plot([run], "process_rss_bytes", "aligned_s", *args)
             chart.assert_not_called()
             resource_plot([run], "process_rss_bytes", "t_s", *args)
@@ -49,7 +49,7 @@ class DashboardTests(unittest.TestCase):
 
     def test_baseline_observed_range_crosses_zero(self):
         row = dict(label="instrumented", count=3, training=dict(slowdown=2, low_pct=-4, high_pct=5))
-        with patch("analysis_plots.st.echarts_chart") as chart:
+        with patch("dashboard.analysis_plots.st.echarts_chart") as chart:
             baseline_plot([row], "training")
             spec = chart.call_args.args[0]
         series = spec["series"][0]
@@ -70,7 +70,7 @@ class DashboardTests(unittest.TestCase):
             folder.mkdir()
             result = folder / "result.json"
             result.write_text(json.dumps(dict(samples=32, version=1, elapsed=1)))
-            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard.py"), default_timeout=15).run()
+            app = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "dashboard" / "app.py"), default_timeout=15).run()
             next(field for field in app.sidebar.text_input if field.label == "Run directory").set_value(directory).run()
             app.segmented_control(key="dashboard-view").set_value("Inspect run").run()
             self.assertFalse(app.exception)

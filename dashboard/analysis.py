@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from clock_alignment import ClockAlignment
+from tools.clock_alignment import ClockAlignment
 
 
 def server_policies(config):
@@ -41,7 +41,7 @@ def config_description(config):
 
 
 def read_run(directory):
-    from metrics import SCHEMAS
+    from disttrain.metrics import SCHEMAS
     directory = Path(directory)
     config = yaml.safe_load((directory / "config.yaml").read_text())
     if not isinstance(config, dict) or not isinstance(config.get("nodes"), list):

@@ -2,11 +2,11 @@
 import time
 import math
 import numpy as np
-from data import load_datasets, limit_dataset, build_train_loader
-from protocol import ParamSerializer, Msg, decode_packet, decode_assignment, encode_packet, encode_version
-from protocol import encode_async_gradients, decode_async_params, decode_evaluation
-from metrics import trace_span
-from transport import send_message, receive_message, close_sockets
+from disttrain.data import load_datasets, limit_dataset, build_train_loader
+from disttrain.protocol import ParamSerializer, Msg, decode_packet, decode_assignment, encode_packet, encode_version
+from disttrain.protocol import encode_async_gradients, decode_async_params, decode_evaluation
+from disttrain.metrics import trace_span
+from disttrain.transport import send_message, receive_message, close_sockets
 
 
 def traced_batches(loader, recorder):

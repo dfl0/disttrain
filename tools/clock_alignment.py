@@ -5,7 +5,7 @@ The error estimate does not account for nonlinear clock drift.
 import csv
 from pathlib import Path
 
-from metrics import SCHEMAS
+from disttrain.metrics import SCHEMAS
 
 
 def clock_rows(path, stream):

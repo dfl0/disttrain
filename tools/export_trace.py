@@ -5,8 +5,8 @@ import json
 from pathlib import Path
 import sys
 
-from metrics import SCHEMAS
-from clock_alignment import ClockAlignment
+from disttrain.metrics import SCHEMAS
+from tools.clock_alignment import ClockAlignment
 
 
 def build_trace(directory, *, node=None):

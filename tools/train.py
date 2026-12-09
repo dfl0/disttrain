@@ -6,9 +6,9 @@ from time import perf_counter
 
 import torch
 
-from data import build_train_loader, limit_dataset, load_datasets
-from models import BasicBlock, LeNet, ResNet20CIFAR, disable_state, init_params
-from topology import load_topology
+from disttrain.data import build_train_loader, limit_dataset, load_datasets
+from disttrain.models import BasicBlock, LeNet, ResNet20CIFAR, disable_state, init_params
+from disttrain.topology import load_topology
 
 
 def main():

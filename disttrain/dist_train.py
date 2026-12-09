@@ -1,6 +1,6 @@
 """Distributed training CLI; help and membership validation need no training stack."""
 import argparse
-from runtime import main
+from disttrain.runtime import main
 
 
 def cli(argv=None):
@@ -9,7 +9,7 @@ def cli(argv=None):
     parser.add_argument('--node-id', required=True)
     parser.add_argument('--metrics-dir', help='per-node CSV output directory (must not already exist)')
     args = parser.parse_args(argv)
-    from lifecycle import RunFailed
+    from disttrain.lifecycle import RunFailed
     try:
         return main(args.config, node_id=args.node_id, metrics_dir=args.metrics_dir)
     except RunFailed as outcome:

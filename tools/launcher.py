@@ -70,7 +70,7 @@ def remote_node():
             config = Path(directory) / 'config.yaml'
             config.write_text(request['config'])
             process = subprocess.Popen(
-                [request['python'], '-u', 'dist_train.py', '--config', str(config),
+                [request['python'], '-u', '-m', 'disttrain.dist_train', '--config', str(config),
                  '--node-id', request['node_id'], '--metrics-dir', metrics_dir], stdin=subprocess.DEVNULL,
                 stderr=subprocess.STDOUT, start_new_session=True)
             with selectors.DefaultSelector() as selector:
@@ -249,11 +249,11 @@ def run(args, topology, config_text):
                 log_path = output / nodes[node]['log']
                 files[node] = log_path.open('wb')
                 if args.mode == 'local':
-                    command = [args.python, '-u', 'dist_train.py', '--config', str(config_path.resolve()),
+                    command = [args.python, '-u', '-m', 'disttrain.dist_train', '--config', str(config_path.resolve()),
                                '--node-id', node, '--metrics-dir', str((output / f'{node}.metrics').resolve())]
                 else:
                     tokens[node] = uuid.uuid4().hex
-                    remote = f'cd {shlex.quote(args.workdir)} && exec {shlex.join([args.python, "-u", "launcher.py", "--remote-node"])}'
+                    remote = f'cd {shlex.quote(args.workdir)} && exec {shlex.join([args.python, "-u", "-m", "tools.launcher", "--remote-node"])}'
                     command = ['ssh', *SSH_OPTIONS, host, remote]
                 process = subprocess.Popen(command, cwd=args.workdir if args.mode == 'local' else None,
                                            stdin=subprocess.PIPE if args.mode == 'ssh' else subprocess.DEVNULL,
@@ -379,7 +379,7 @@ def main(argv=None):
         config_text = Path(args.config).read_text()
         # validate the config that will be sent to every node
         import yaml
-        from topology import build_topology
+        from disttrain.topology import build_topology
         topology = build_topology(yaml.safe_load(config_text))
         if args.dry_run:
             for host, node, role in launch_entries(topology):

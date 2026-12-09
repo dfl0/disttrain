@@ -227,7 +227,7 @@ class Lifecycle:
                 raise TimeoutError('communication/progress deadline expired')
 
     def receive(self, socket, *, routed=False):
-        from transport import receive_message
+        from disttrain.transport import receive_message
         self.wait([socket])
         return receive_message(socket, routed=routed)
 

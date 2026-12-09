@@ -3,8 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 import yaml
-from analysis import compare_instrumentation, interval_points, read_run
-from metrics import MetricsRecorder
+from dashboard.analysis import compare_instrumentation, interval_points, read_run
+from disttrain.metrics import MetricsRecorder
 
 
 class AnalysisTests(unittest.TestCase):

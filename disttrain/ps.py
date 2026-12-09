@@ -3,10 +3,10 @@ import time
 import numpy as np
 import zmq
 
-from protocol import (Msg, MAX_VERSION, decode_packet, encode_packet, encode_assignment,
+from disttrain.protocol import (Msg, MAX_VERSION, decode_packet, encode_packet, encode_assignment,
                       decode_assignment, encode_version, decode_version, encode_evaluation)
-from transport import send_message, receive_message, close_sockets, drain_socket
-from metrics import trace_span
+from disttrain.transport import send_message, receive_message, close_sockets, drain_socket
+from disttrain.metrics import trace_span
 
 
 class ParameterServer:

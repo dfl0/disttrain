@@ -9,4 +9,4 @@ elif [[ -x "$SCRIPT_DIR/venv/bin/python" ]]; then
 else
     PYTHON=python3
 fi
-exec "$PYTHON" "$SCRIPT_DIR/launcher.py" "$@"
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" exec "$PYTHON" -m tools.launcher "$@"

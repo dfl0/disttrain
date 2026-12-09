@@ -32,7 +32,7 @@ def send_message(sock, message, payload=b'', *, identity=None):
 
 def receive_message(sock, *, routed=False):
     frames = sock.recv_multipart()
-    from protocol import Msg
+    from disttrain.protocol import Msg
     offset = int(routed)
     if len(frames) != 2 + offset or len(frames[offset]) != 1:
         raise ValueError('invalid message frame count or type frame')
@@ -76,7 +76,7 @@ class RuntimeSockets:
 
 def open_role_sockets(context, role, cfg, topology, node_id):
     """Preserve role-specific socket creation order and existing endpoint policy."""
-    from protocol import Role
+    from disttrain.protocol import Role
     sockets = RuntimeSockets()
     try:
         if role in (Role.ROOT_PS, Role.EDGE_PS):
@@ -95,7 +95,7 @@ def open_role_sockets(context, role, cfg, topology, node_id):
 
 def open_control_socket(context, role, cfg, topology, node_id):
     """Open before role/model setup so subsequent startup errors can be reported."""
-    from protocol import Role
+    from disttrain.protocol import Role
     if role == Role.ROOT_PS:
         sock = _open_socket(context, zmq.ROUTER, cfg['stop_bind_endpoint'], bind=True)
         sock.setsockopt(zmq.ROUTER_MANDATORY, 1)

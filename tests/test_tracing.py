@@ -6,8 +6,8 @@ import tempfile
 import time
 import unittest
 
-from export_trace import build_trace
-from metrics import MetricsRecorder, trace_span
+from tools.export_trace import build_trace
+from disttrain.metrics import MetricsRecorder, trace_span
 
 
 class TracingTests(unittest.TestCase):
@@ -70,8 +70,8 @@ class TracingTests(unittest.TestCase):
         import numpy as np
         from test_async_protocol import initial, packet
         from test_server_protocol import server
-        from protocol import encode_async_params
-        from transport import receive_message
+        from disttrain.protocol import encode_async_params
+        from disttrain.transport import receive_message
 
         with tempfile.TemporaryDirectory() as tmp, server(edge=True, asynchronous=True) as (edge, peers, parent):
             recorder = MetricsRecorder(Path(tmp) / 'edge', trace_duration_s=10)
@@ -98,7 +98,7 @@ class TracingTests(unittest.TestCase):
     def test_root_snapshot_encoding_and_each_send_in_both_modes(self):
         import zmq
         from test_server_protocol import server
-        from transport import receive_message
+        from disttrain.transport import receive_message
 
         for asynchronous in (False, True):
             with self.subTest(asynchronous=asynchronous), tempfile.TemporaryDirectory() as tmp, server(asynchronous=asynchronous) as (root, peers, _):

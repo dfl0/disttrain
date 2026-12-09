@@ -7,8 +7,8 @@ import subprocess
 import threading
 from dataclasses import dataclass
 
-from protocol import Role, ParamSerializer
-from topology import load_topology
+from disttrain.protocol import Role, ParamSerializer
+from disttrain.topology import load_topology
 
 
 @dataclass
@@ -109,7 +109,7 @@ def collect_sys_metrics(stop_event, context, log, interval, interface=None, reco
                 for sensor in sensors:
                     recorder.record('temperatures', values[0], group, sensor['label'], sensor['celsius'])
         if console:
-            from metrics import SCHEMAS
+            from disttrain.metrics import SCHEMAS
             log('[METRICS] ' + json.dumps(dict(zip(SCHEMAS['resources'], values))))
 
 
@@ -121,14 +121,14 @@ def main(config_file, *, node_id, metrics_dir=None):
     role_cfg = determine_role(node_id, topology)
     role = role_cfg["role"]
     training = topology["training"]
-    from transport import open_role_sockets, open_control_socket
-    from lifecycle import Lifecycle, RunStopped, RunFailed, failure_report
-    from ps import ParameterServer
-    from models import (
+    from disttrain.transport import open_role_sockets, open_control_socket
+    from disttrain.lifecycle import Lifecycle, RunStopped, RunFailed, failure_report
+    from disttrain.ps import ParameterServer
+    from disttrain.models import (
         LeNet, ResNet20CIFAR, BasicBlock,
         disable_state, init_params,
     )
-    from training import run_worker, run_evaluator
+    from disttrain.training import run_worker, run_evaluator
 
     import zmq
     hostname = socket.gethostname()
@@ -152,7 +152,7 @@ def main(config_file, *, node_id, metrics_dir=None):
         lifecycle = Lifecycle(control, node_id, topology["root_id"],
                               topology["node_configs"], topology["eval_id"], topology["timeouts"])
         if topology['metrics']['enabled']:
-            from metrics import MetricsRecorder
+            from disttrain.metrics import MetricsRecorder
             from pathlib import Path
             import uuid
             destination = metrics_dir or str(Path('metrics') / f'{node_id}-{uuid.uuid4().hex[:12]}')
@@ -192,7 +192,7 @@ def main(config_file, *, node_id, metrics_dir=None):
         server_options = {}
         # mixed policies require contribution records on every training link
         if not topology["fully_synchronous"]:
-            from async_ps import AsyncParameterServer
+            from disttrain.async_ps import AsyncParameterServer
             server_type = AsyncParameterServer
             groups = {child: ({topology['worker_ranks'][child]} if child in topology['worker_ranks']
                               else {topology['worker_ranks'][worker] for worker in topology['node_configs'][child]['children']})
@@ -311,7 +311,7 @@ def main(config_file, *, node_id, metrics_dir=None):
             if monitor_errors:
                 raise monitor_errors[0]
         except Exception as error:
-            from lifecycle import merge_reports
+            from disttrain.lifecycle import merge_reports
             report = merge_reports(report, failure_report(f'{node_id}: metrics: {error}'))
             if original_error is None:
                 original_error = error

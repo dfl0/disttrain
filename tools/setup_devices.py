@@ -7,13 +7,16 @@ import re
 import shlex
 import subprocess
 
-from topology import load_topology
+from disttrain.topology import load_topology
 
 
 RUNTIME_FILES = (
-    "dist_train.py", "launcher.py", "runtime.py", "topology.py", "lifecycle.py",
-    "training.py", "ps.py", "async_ps.py", "protocol.py", "transport.py",
-    "models.py", "data.py", "metrics.py", "requirements_node.txt",
+    "disttrain/__init__.py", "disttrain/dist_train.py", "disttrain/runtime.py",
+    "disttrain/topology.py", "disttrain/lifecycle.py", "disttrain/training.py",
+    "disttrain/ps.py", "disttrain/async_ps.py", "disttrain/protocol.py",
+    "disttrain/transport.py", "disttrain/models.py", "disttrain/data.py",
+    "disttrain/metrics.py", "tools/__init__.py", "tools/launcher.py",
+    "requirements_node.txt",
 )
 SSH_OPTIONS = (
     "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
@@ -31,7 +34,7 @@ def remote(host, python, action, *args, capture=False):
 
 
 def deploy(host, workdir, python, *, setup, force, dry_run):
-    source = Path(__file__).resolve().parent
+    source = Path(__file__).resolve().parents[1]
     hashes = {name: hashlib.sha256((source / name).read_bytes()).hexdigest() for name in RUNTIME_FILES}
     if dry_run:
         print(f"{host}: compare and copy runtime files to {workdir}", flush=True)
@@ -41,13 +44,18 @@ def deploy(host, workdir, python, *, setup, force, dry_run):
     result = remote(host, python, "check", workdir, *RUNTIME_FILES, capture=True)
     existing = json.loads(result.stdout)
     changed = [name for name, digest in hashes.items() if existing.get(name) != digest]
-    if changed:
+    destinations = {}
+    for name in changed:
+        destination = Path(workdir) / Path(name).parent
+        destinations.setdefault(str(destination), []).append(name)
+    if destinations:
         subprocess.run(
-            ["ssh", "-T", *SSH_OPTIONS, host, shlex.join(["mkdir", "-p", workdir])], check=True,
+            ["ssh", "-T", *SSH_OPTIONS, host, shlex.join(["mkdir", "-p", *destinations])], check=True,
         )
-        subprocess.run(
-            ["scp", *SSH_OPTIONS, "--", *changed, f"{host}:{workdir}/"], cwd=source, check=True,
-        )
+        for destination, files in destinations.items():
+            subprocess.run(
+                ["scp", *SSH_OPTIONS, "--", *files, f"{host}:{destination}/"], cwd=source, check=True,
+            )
     print(f"{host}: copied {len(changed)} files" if changed else f"{host}: runtime unchanged", flush=True)
     if setup:
         remote(host, python, "environment", workdir, *(["--force"] if force else []))

@@ -11,8 +11,8 @@ if [[ ! -x "$python" ]] && [[ -z "${LAUNCHER_PYTHON:-}" ]]; then
     python=python3
 fi
 if [[ $1 == --help || $1 == -h ]]; then
-    exec "$python" "$script_dir/setup_devices.py" --help
+    PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" exec "$python" -m tools.setup_devices --help
 fi
 host=$1
 shift
-exec "$python" "$script_dir/setup_devices.py" --host "$host" "$@"
+PYTHONPATH="$script_dir${PYTHONPATH:+:$PYTHONPATH}" exec "$python" -m tools.setup_devices --host "$host" "$@"

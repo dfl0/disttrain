@@ -43,7 +43,7 @@ def prepare_data(root, data_root, dataset):
 
     os.chdir(root)
     sys.path.insert(0, str(root))
-    from data import load_datasets
+    from disttrain.data import load_datasets
 
     load_datasets(root=data_root, download=True, name=dataset)
     print("dataset ready")

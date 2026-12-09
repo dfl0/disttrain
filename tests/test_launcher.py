@@ -8,9 +8,9 @@ import tempfile
 import time
 import unittest
 
-from launcher import EXIT_MARKER, remote_result
+from tools.launcher import EXIT_MARKER, remote_result
 
-LAUNCHER = str(Path(__file__).resolve().parents[1] / 'launcher.py')
+LAUNCHER = [sys.executable, "-m", "tools.launcher"]
 # minimal child program for launcher tests
 PROGRAM = '''
 import argparse, json, os, signal, time
@@ -44,7 +44,8 @@ class LauncherTests(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        (self.root / 'dist_train.py').write_text(PROGRAM)
+        (self.root / "disttrain").mkdir()
+        (self.root / "disttrain" / "dist_train.py").write_text(PROGRAM)
         self.config = self.root / 'input.yaml'
         self.raw = dict(timeouts=dict(shutdown_s=0.1), nodes=[
             dict(id='root', role='root_ps', host='localhost', endpoint='tcp://localhost:5550',
@@ -54,7 +55,7 @@ class LauncherTests(unittest.TestCase):
 
     def command(self, name):
         self.config.write_text(json.dumps(self.raw))
-        return [sys.executable, LAUNCHER, str(self.config), name, '--mode', 'local',
+        return [*LAUNCHER, str(self.config), name, '--mode', 'local',
                 '--workdir', str(self.root), '--output-dir', str(self.root / 'logs')]
 
     def summary(self, name):
@@ -149,8 +150,11 @@ class LauncherTests(unittest.TestCase):
         log = self.root / 'remote.log'
         request = dict(token='test-token', config=json.dumps(self.raw), node_id='worker',
                        python=sys.executable, shutdown_s=0.1)
+        (self.root / "tools").mkdir()
+        launcher = Path(__file__).resolve().parents[1] / "tools" / "launcher.py"
+        (self.root / "tools" / "launcher.py").write_bytes(launcher.read_bytes())
         with log.open('wb') as output:
-            process = subprocess.Popen([sys.executable, LAUNCHER, '--remote-node'], cwd=self.root,
+            process = subprocess.Popen([*LAUNCHER, '--remote-node'], cwd=self.root,
                                        stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT)
             try:
                 # simulate an SSH disconnect by closing stdin

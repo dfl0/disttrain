@@ -3,15 +3,15 @@ import unittest
 import tempfile
 import csv
 from pathlib import Path
-from metrics import MetricsRecorder
+from disttrain.metrics import MetricsRecorder
 from unittest.mock import patch
 
 import numpy as np
 import torch
 import zmq
 
-from protocol import Msg, encode_evaluation
-from training import run_evaluator
+from disttrain.protocol import Msg, encode_evaluation
+from disttrain.training import run_evaluator
 
 
 class EvaluatorTests(unittest.TestCase):
@@ -31,7 +31,7 @@ class EvaluatorTests(unittest.TestCase):
             dataset = torch.utils.data.TensorDataset(torch.ones(2, 1), torch.zeros(2, dtype=torch.long))
             model = torch.nn.Linear(1, 2, bias=False)
             # use synthetic data with real tensors and sockets
-            with tempfile.TemporaryDirectory() as directory, patch('training.load_datasets', return_value=(dataset, dataset)):
+            with tempfile.TemporaryDirectory() as directory, patch('disttrain.training.load_datasets', return_value=(dataset, dataset)):
                 recorder = MetricsRecorder(Path(directory) / 'metrics', trace_duration_s=30)
                 run_evaluator(pull, push, model, accuracy_threshold=0, time_limit_s=0,
                               log=print, recorder=recorder)

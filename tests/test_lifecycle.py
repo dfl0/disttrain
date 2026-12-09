@@ -6,7 +6,7 @@ import unittest
 
 import zmq
 
-from lifecycle import Lifecycle, RunStopped, RunFailed, failure_report, merge_reports
+from disttrain.lifecycle import Lifecycle, RunStopped, RunFailed, failure_report, merge_reports
 
 
 class LifecycleTests(unittest.TestCase):
@@ -176,8 +176,8 @@ class LifecycleTests(unittest.TestCase):
 def run_small_runtime(config_path, node_id, results, interrupt_worker=False, small_workload=False):
     """Run training with synthetic CIFAR data."""
     import torch
-    import training
-    from dist_train import cli
+    from disttrain import training
+    from disttrain.dist_train import cli
     import contextlib
     import io
     torch.set_num_threads(1)
@@ -311,7 +311,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
                     self.assertEqual(evaluations[-1]['samples'], updates[-1]['samples'])
                     self.assertEqual(evaluations[-1]['version'], updates[-1]['version'])
                     self.assertEqual(evaluations[-1]['root_elapsed'], updates[-1]['elapsed'])
-                    from clock_alignment import ClockAlignment
+                    from tools.clock_alignment import ClockAlignment
                     clocks = ClockAlignment(directory, {n['id']: n for n in raw['nodes']})
                     self.assertIsNotNone(clocks.zero)
                     for node in raw['nodes']:

@@ -6,12 +6,12 @@ import pandas as pd
 import streamlit as st
 import yaml
 
-from analysis import (compare_instrumentation, condition_summary, overhead_rows,
+from dashboard.analysis import (compare_instrumentation, condition_summary, overhead_rows,
                       read_run, run_summary, scan_runs, config_description, policy_order)
-from chart_colors import PALETTE
-from line_charts import resource_plot, training_plot
-from throughput_plot import paired_plot, throughput_plot
-from analysis_plots import METRICS, ROLE_DASHES, baseline_plot, overhead_plot
+from dashboard.chart_colors import PALETTE
+from dashboard.line_charts import resource_plot, training_plot
+from dashboard.throughput_plot import paired_plot, throughput_plot
+from dashboard.analysis_plots import METRICS, ROLE_DASHES, baseline_plot, overhead_plot
 
 
 @st.cache_data(show_spinner=False, max_entries=128)

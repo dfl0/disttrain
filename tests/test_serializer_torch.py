@@ -3,7 +3,7 @@ import unittest
 import warnings
 import numpy as np
 import torch
-from protocol import ParamSerializer
+from disttrain.protocol import ParamSerializer
 
 
 class RealTensorSerializerTests(unittest.TestCase):
@@ -105,7 +105,7 @@ class RealTensorSerializerTests(unittest.TestCase):
         np.testing.assert_array_equal(readonly, [1, 1, 1])
 
     def test_registered_buffers_and_batchnorm_policy(self):
-        from models import disable_state
+        from disttrain.models import disable_state
         for persistent in (False, True):
             model = torch.nn.Linear(2, 1)
             model.register_buffer('extra', torch.ones(1), persistent=persistent)
@@ -128,7 +128,7 @@ class RealTensorSerializerTests(unittest.TestCase):
             serializer.flatten_params_into(np.empty(serializer.n_params, dtype=np.float32))
 
     def test_repository_resnet_accepts_disabled_state_roundtrip(self):
-        from models import ResNet20CIFAR, BasicBlock, disable_state
+        from disttrain.models import ResNet20CIFAR, BasicBlock, disable_state
         model = ResNet20CIFAR(BasicBlock, [3, 3, 3])
         model.apply(disable_state)
         serializer = ParamSerializer(model)

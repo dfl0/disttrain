@@ -5,10 +5,10 @@ import tempfile
 from pathlib import Path
 import sys
 import unittest
-from topology import build_topology, load_topology
-from runtime import determine_role, main
-from protocol import Role
-from launcher import launch_entries
+from disttrain.topology import build_topology, load_topology
+from disttrain.runtime import determine_role, main
+from disttrain.protocol import Role
+from tools.launcher import launch_entries
 
 
 def flat():
@@ -131,14 +131,14 @@ class TopologyIdentityTests(unittest.TestCase):
                 main(str(config), node_id='not-a-node')
 
     def test_cli_help_and_required_arguments(self):
-        result = subprocess.run([sys.executable, 'dist_train.py', '--help'], capture_output=True, text=True, timeout=10)
+        result = subprocess.run([sys.executable, '-m', 'disttrain.dist_train', '--help'], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0)
         self.assertIn('--config', result.stdout)
         self.assertIn('--node-id', result.stdout)
         for args, missing in ((['--node-id', 'root'], '--config'),
                               (['--config', 'unused.yaml'], '--node-id')):
             with self.subTest(missing=missing):
-                result = subprocess.run([sys.executable, 'dist_train.py', *args], capture_output=True, text=True, timeout=10)
+                result = subprocess.run([sys.executable, '-m', 'disttrain.dist_train', *args], capture_output=True, text=True, timeout=10)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(missing, result.stderr)
 
@@ -181,7 +181,7 @@ class TopologyIdentityTests(unittest.TestCase):
                 config.write_text(json.dumps(raw))  # JSON is valid YAML.
                 script = """
 import sys, threading, zmq
-from runtime import main
+from disttrain.runtime import main
 try:
     main(sys.argv[1], node_id='root')
 except zmq.ZMQError as error:
@@ -200,7 +200,7 @@ assert not any(t.name.startswith('disttrain-metrics-') for t in threading.enumer
     def test_monitoring_configuration_and_real_samples(self):
         import threading
         import time
-        from runtime import RuntimeContext, collect_sys_metrics
+        from disttrain.runtime import RuntimeContext, collect_sys_metrics
 
         raw = flat()
         raw['monitoring'] = dict(enabled=False, interval_s=0.04, interface=None, console=False)

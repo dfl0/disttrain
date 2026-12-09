@@ -9,13 +9,13 @@ import numpy as np
 import torch
 import zmq
 
-from protocol import encode_async_params, decode_async_gradients
-from protocol import Msg, encode_assignment, decode_packet, encode_packet, decode_version
+from disttrain.protocol import encode_async_params, decode_async_gradients
+from disttrain.protocol import Msg, encode_assignment, decode_packet, encode_packet, decode_version
 
 
 def worker_process(endpoint, samples, local_steps, batch_size, asynchronous=False, metrics_dir=None, delay_s=0.0):
-    import training
-    from metrics import MetricsRecorder
+    from disttrain import training
+    from disttrain.metrics import MetricsRecorder
     recorder = MetricsRecorder(metrics_dir, trace_duration_s=30) if metrics_dir else None
     dataset = torch.utils.data.TensorDataset(torch.ones(samples, 1), torch.zeros(samples, dtype=torch.long))
     # use synthetic data with the real loader
@@ -123,7 +123,7 @@ class WorkerProtocolTests(unittest.TestCase):
         self.check_windows(1, 1, [])
 
     def test_sampler_coverage_padding_and_epoch_shuffle(self):
-        from data import build_train_loader
+        from disttrain.data import build_train_loader
         for size in (12, 10):
             dataset = torch.utils.data.TensorDataset(torch.arange(size))
             loaders = [build_train_loader(dataset, 3, rank, 3, seed=7) for rank in range(3)]
@@ -139,7 +139,7 @@ class WorkerProtocolTests(unittest.TestCase):
             self.assertNotEqual(shards, [list(loader.sampler) for loader in loaders])
 
     def test_subset_and_zero_loader_processes(self):
-        from data import limit_dataset, build_train_loader
+        from disttrain.data import limit_dataset, build_train_loader
         dataset = torch.utils.data.TensorDataset(torch.arange(20))
         before = torch.get_rng_state().clone()
         subset = limit_dataset(dataset, 7, seed=3)

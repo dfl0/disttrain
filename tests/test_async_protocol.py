@@ -2,9 +2,9 @@
 import unittest
 import numpy as np
 from test_server_protocol import server
-from protocol import (Msg, encode_async_gradients, decode_async_gradients,
+from disttrain.protocol import (Msg, encode_async_gradients, decode_async_gradients,
                       encode_async_params, decode_async_params, encode_version)
-from transport import receive_message
+from disttrain.transport import receive_message
 
 
 def packet(rank, contribution=1, source=0, samples=2, gradient=4):

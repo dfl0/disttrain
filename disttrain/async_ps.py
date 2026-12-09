@@ -1,9 +1,9 @@
 """Handle async and mixed-policy aggregation."""
 import time
 import numpy as np
-from ps import ParameterServer
-from metrics import trace_span
-from protocol import (Msg, MAX_VERSION, encode_async_gradients, decode_async_gradients,
+from disttrain.ps import ParameterServer
+from disttrain.metrics import trace_span
+from disttrain.protocol import (Msg, MAX_VERSION, encode_async_gradients, decode_async_gradients,
                       encode_async_params, decode_async_params, decode_version, encode_version)
 
 

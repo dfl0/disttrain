@@ -4,8 +4,8 @@ from math import ceil, floor
 
 import streamlit as st
 
-from analysis import condition_key, config_description, overhead_rows
-from chart_colors import PALETTE
+from dashboard.analysis import condition_key, config_description, overhead_rows
+from dashboard.chart_colors import PALETTE
 
 ROLE_DASHES = {"root_ps": "solid", "edge_ps": "dashed", "worker": [8, 3, 2, 3], "eval": "dotted"}
 METRICS = {

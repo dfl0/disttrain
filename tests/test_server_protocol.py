@@ -6,10 +6,10 @@ import numpy as np
 import torch
 import zmq
 
-from protocol import (Msg, Role, ParamSerializer, encode_packet, decode_packet,
+from disttrain.protocol import (Msg, Role, ParamSerializer, encode_packet, decode_packet,
                       encode_assignment, decode_assignment, encode_version)
-from ps import ParameterServer
-from transport import open_control_socket, send_message, receive_message, open_role_sockets
+from disttrain.ps import ParameterServer
+from disttrain.transport import open_control_socket, send_message, receive_message, open_role_sockets
 
 
 @contextmanager
@@ -37,7 +37,7 @@ def server(children=("w0", "w1"), ranks=None, edge=False, asynchronous=False, gr
             dealer.connect('inproc://parent')
             send_message(parent_peer, Msg.ASSIGN, encode_assignment(-1))
             if asynchronous:
-                from protocol import encode_async_params
+                from disttrain.protocol import encode_async_params
                 send_message(parent_peer, Msg.ASYNC_PARAMS, encode_async_params(0, 0, np.zeros(1, dtype=np.float32)))
             else:
                 send_message(parent_peer, Msg.PUSH_PARAMS, encode_packet(0, np.zeros(1, dtype=np.float32)))
@@ -45,7 +45,7 @@ def server(children=("w0", "w1"), ranks=None, edge=False, asynchronous=False, gr
         torch.nn.init.zeros_(model.weight)
         server_type, options = ParameterServer, {}
         if asynchronous:
-            from async_ps import AsyncParameterServer
+            from disttrain.async_ps import AsyncParameterServer
             server_type = AsyncParameterServer
             options = dict(reference_samples=8, worker_groups=groups or {name: {i} for i, name in enumerate(children)})
         ps = server_type(model, children, sync if asynchronous else True, router, ParamSerializer(model), lambda module: None,
