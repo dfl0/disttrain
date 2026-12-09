@@ -65,7 +65,7 @@ class SetupTests(unittest.TestCase):
                                     "--download-data", "--dataset-host", "workers"])
             run.assert_not_called()
             self.assertEqual(output.getvalue().count("Preparing workers\n"), 1)
-            self.assertEqual(output.getvalue().count(": prepare cifar10 at "), 1)
+            self.assertEqual(output.getvalue().count(": prepare mnist at "), 1)
 
 
 if __name__ == "__main__":
