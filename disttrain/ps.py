@@ -86,7 +86,8 @@ class ParameterServer:
 
     def _init_params(self):
         if self.is_root:
-            self.model.apply(self._init_params_fn)
+            if self._init_params_fn is not None:
+                self.model.apply(self._init_params_fn)
             self._serializer.flatten_params_into(self.flat_params)
         else:
             self.send(self._dealer, Msg.REGISTER, self.node_id.encode())

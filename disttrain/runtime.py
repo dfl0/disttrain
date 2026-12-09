@@ -5,7 +5,10 @@ import shutil
 import socket
 import subprocess
 import threading
+import uuid
 from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from disttrain.protocol import Role, ParamSerializer
 from disttrain.topology import load_topology
@@ -121,6 +124,11 @@ def main(config_file, *, node_id, metrics_dir=None):
     role_cfg = determine_role(node_id, topology)
     role = role_cfg["role"]
     training = topology["training"]
+    model_options = topology["model"]
+    save_final = role == Role.ROOT_PS and model_options["save_final"]
+    artifact_dir = Path(metrics_dir) if metrics_dir else None
+    if artifact_dir is None and (topology["metrics"]["enabled"] or save_final):
+        artifact_dir = Path("metrics") / f"{node_id}-{uuid.uuid4().hex[:12]}"
     from disttrain.transport import open_role_sockets, open_control_socket
     from disttrain.lifecycle import Lifecycle, RunStopped, RunFailed, failure_report
     from disttrain.ps import ParameterServer
@@ -153,13 +161,10 @@ def main(config_file, *, node_id, metrics_dir=None):
                               topology["node_configs"], topology["eval_id"], topology["timeouts"])
         if topology['metrics']['enabled']:
             from disttrain.metrics import MetricsRecorder
-            from pathlib import Path
-            import uuid
-            destination = metrics_dir or str(Path('metrics') / f'{node_id}-{uuid.uuid4().hex[:12]}')
-            recorder = MetricsRecorder(destination, update_every=topology['metrics']['update_every'],
+            recorder = MetricsRecorder(artifact_dir, update_every=topology['metrics']['update_every'],
                                        measure_overhead=topology['metrics']['measure_overhead'],
                                        trace_duration_s=topology['metrics']['trace_duration_s'])
-            log(f'CSV metrics: {destination}')
+            log(f'CSV metrics: {artifact_dir}')
             lifecycle.health_check = recorder.check
             lifecycle.clock_recorder = recorder
             recorder.clock_origin("runtime", context.start_time)
@@ -175,6 +180,13 @@ def main(config_file, *, node_id, metrics_dir=None):
                  else ResNet20CIFAR(BasicBlock, layers=[3, 3, 3], num_classes=10))
         model.apply(disable_state)
 
+        weights_path = model_options["load_weights"] if role == Role.ROOT_PS else None
+        if weights_path is not None:
+            weights = torch.load(Path(weights_path).expanduser(), map_location="cpu", weights_only=True)
+            model.load_state_dict(weights)
+            del weights
+            if any(not torch.isfinite(parameter).all() for parameter in model.parameters()):
+                raise ValueError("model weights must be finite")
         serializer = ParamSerializer(model)
 
         monitoring = topology['monitoring']
@@ -213,7 +225,7 @@ def main(config_file, *, node_id, metrics_dir=None):
                     stop_sock=sockets.stop,
                     eval_push_sock=sockets.evaluator,
                     serializer=serializer,
-                    init_params=init_params,
+                    init_params=init_params if weights_path is None else None,
                     parent=None,
                     lr=training["learning_rate"],
                     eval_interval=training["eval_interval"],
@@ -339,8 +351,6 @@ def main(config_file, *, node_id, metrics_dir=None):
                 if isinstance(shutdown_error, KeyboardInterrupt):
                     raise RunFailed(failure_report('shutdown interrupted again by Ctrl+C', interrupted=True)) from None
                 raise
-            else:
-                log('Run completed successfully. Coordinated shutdown completed.')
         finally:
             try:
                 if server is not None and server.is_root and lifecycle is not None:
@@ -364,11 +374,9 @@ def main(config_file, *, node_id, metrics_dir=None):
                 try:
                     try:
                         # save final counts and timing even with metrics disabled
-                        if server is not None and server.is_root and (metrics_dir or recorder):
-                            from pathlib import Path
-                            result_dir = Path(metrics_dir) if metrics_dir else recorder.directory
-                            result_dir.mkdir(parents=True, exist_ok=True)
-                            with (result_dir / 'result.json').open('x') as result_file:
+                        if server is not None and server.is_root and artifact_dir is not None:
+                            artifact_dir.mkdir(parents=True, exist_ok=True)
+                            with (artifact_dir / 'result.json').open('x') as result_file:
                                 json.dump(dict(version=server.version, samples=server.total_samples,
                                                contributions=server.applied_contributions,
                                                elapsed=server.update_elapsed), result_file)
@@ -377,3 +385,13 @@ def main(config_file, *, node_id, metrics_dir=None):
                             recorder.close()
                 finally:
                     ctx.destroy(linger=0)
+
+    if save_final:
+        serializer.load_params(server.flat_params)
+        model_path = artifact_dir / "model.pt"
+        with TemporaryDirectory(dir=artifact_dir) as directory:
+            temporary_path = Path(directory) / model_path.name
+            torch.save(model.state_dict(), temporary_path)
+            temporary_path.replace(model_path)
+        log(f"Saved final model: {model_path}")
+    log('Run completed successfully. Coordinated shutdown completed.')

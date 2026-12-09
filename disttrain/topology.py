@@ -206,8 +206,18 @@ def build_topology(raw):
         raise ValueError('metrics.trace_duration_s must be finite and nonnegative')
     if duration and not metrics['enabled']:
         raise ValueError('tracing requires metrics.enabled')
+    model = dict(load_weights=None, save_final=False)
+    supplied_model = raw.get("model", {})
+    if not isinstance(supplied_model, dict) or supplied_model.keys() - model.keys():
+        raise ValueError("model must contain only load_weights and/or save_final")
+    model.update(supplied_model)
+    weights = model["load_weights"]
+    if weights is not None and (not isinstance(weights, str) or not weights.strip()):
+        raise ValueError("model.load_weights must be a nonempty path or null")
+    if type(model["save_final"]) is not bool:
+        raise ValueError("model.save_final must be a boolean")
     eval_cfg = raw.get('eval', {})
-    return dict(metrics=metrics, mode=mode,
+    return dict(metrics=metrics, model=model, mode=mode,
                 fully_synchronous=all(cfg["sync"] for cfg in nodes.values() if cfg["role"] in ("root_ps", "edge_ps")),
                 trace_communication=logging.get("trace_communication", False), workload=workload, node_configs=nodes, root_id=root["id"], eval_id=evaluator["id"],
                 eval_endpoint=evaluator['endpoint'], stop_endpoint=root['stop_endpoint'],

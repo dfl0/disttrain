@@ -149,6 +149,19 @@ def remote_result(path, token):
                 error='SSH ended without a remote exit report; remote cleanup unconfirmed')
 
 
+def copy_node_file(host, remote_dir, target):
+    try:
+        result = subprocess.run(
+            ['scp', '-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+             f'{host}:{remote_dir}/{target.name}', str(target)],
+            capture_output=True, text=True, timeout=30)
+        if result.returncode:
+            return result.stderr.strip() or f'scp exited {result.returncode}'
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return str(error)
+    return None
+
+
 def collect_metrics(output, entries, nodes, *, mode, enabled=True):
     for host, node, role in entries:
         target = output / f'{node}.metrics'
@@ -158,15 +171,9 @@ def collect_metrics(output, entries, nodes, *, mode, enabled=True):
             if role == 'root_ps':
                 if mode == 'ssh' and status.get('metrics_dir'):
                     target.mkdir(exist_ok=True)
-                    try:
-                        result = subprocess.run(
-                            ['scp', '-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-                             f'{host}:{status["metrics_dir"]}/result.json', str(target / 'result.json')],
-                            capture_output=True, text=True, timeout=30)
-                        if result.returncode:
-                            status['result_error'] = result.stderr.strip() or f'scp exited {result.returncode}'
-                    except (OSError, subprocess.TimeoutExpired) as error:
-                        status['result_error'] = str(error)
+                    error = copy_node_file(host, status['metrics_dir'], target / 'result.json')
+                    if error:
+                        status['result_error'] = error
                 status['result_status'] = 'complete' if (target / 'result.json').is_file() else 'missing'
             status['metrics_files'] = []
             status['metrics_status'] = 'disabled'
@@ -345,6 +352,19 @@ def run(args, topology, config_text):
         for node, status in nodes.items():
             if status['exit_code'] == 0 and status['metrics_status'] not in ('complete', 'disabled'):
                 failure = failure or f'{node} metrics collection {status["metrics_status"]}'
+        if topology["model"]["save_final"] and not (interrupted or failure):
+            host, root_id, _ = entries[0]
+            status = nodes[root_id]
+            model_path = output / f"{root_id}.metrics" / "model.pt"
+            if args.mode == "ssh" and status["metrics_status"] == "disabled" and status.get("metrics_dir"):
+                model_path.parent.mkdir(exist_ok=True)
+                failure = copy_node_file(host, status["metrics_dir"], model_path)
+                if failure:
+                    failure = f"{root_id} model collection failed: {failure}"
+            if not failure and model_path.is_file():
+                status["model"] = str(model_path.relative_to(output))
+            elif not failure:
+                failure = f"{root_id} final model missing"
         outcome = 'interrupted' if interrupted else 'failed' if failure else 'success'
         summary = dict(outcome=outcome, error=failure, mode=args.mode, started_at=started,
                        finished_at=time.time(), workdir=args.workdir, python=args.python, nodes=nodes)
