@@ -11,6 +11,11 @@ hierarchical topology, edge servers combine gradients before forwarding them.
 Only the root updates the model.
 
 ```mermaid
+---
+config:
+  look: classic
+  layout: dagre
+---
 flowchart LR
     subgraph flat["Flat"]
         direction BT
@@ -25,6 +30,9 @@ flowchart LR
         he1 --> hr["Root"]
         he2 --> hr
     end
+    flat ~~~ hierarchical
+    style flat fill:transparent,stroke:transparent
+    style hierarchical fill:transparent,stroke:transparent
 ```
 
 Arrows show gradient flow. Parameter replies and the evaluator are omitted.
