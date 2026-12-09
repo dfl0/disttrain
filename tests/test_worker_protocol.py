@@ -37,7 +37,7 @@ def worker_process(endpoint, samples, local_steps, batch_size, asynchronous=Fals
 
 
 class WorkerProtocolTests(unittest.TestCase):
-    def test_delay_once_per_contribution(self):
+    def test_delayed_contributions_weight_partial_batch(self):
         with tempfile.TemporaryDirectory() as tmp:
             metrics_dir = Path(tmp) / "worker"
             self.check_windows(local_steps=2, samples=5, expected=[4, 1], batch_size=2,
@@ -121,9 +121,6 @@ class WorkerProtocolTests(unittest.TestCase):
 
     def test_stop_before_initial_model(self):
         self.check_windows(1, 1, [])
-
-    def test_partial_batch_is_sample_weighted(self):
-        self.check_windows(2, 5, [4, 1], batch_size=2)
 
     def test_sampler_coverage_padding_and_epoch_shuffle(self):
         from data import build_train_loader

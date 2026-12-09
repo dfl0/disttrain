@@ -55,12 +55,18 @@ class MetricsTests(unittest.TestCase):
             thread = threading.Thread(target=collect_sys_metrics, args=(stop, context, output.append, .01),
                                       kwargs=dict(recorder=recorder, console=False))
             thread.start()
-            time.sleep(.15)
-            stop.set()
-            thread.join(2)
+            resources = recorder.directory / "resources.csv"
+            deadline = time.monotonic() + 2
+            try:
+                while not resources.exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
+            finally:
+                stop.set()
+                thread.join(2)
             self.assertFalse(thread.is_alive())
             recorder.close()
-            with (recorder.directory / 'resources.csv').open() as file:
+            self.assertTrue(resources.exists(), "no resource sample was recorded")
+            with resources.open() as file:
                 rows = list(csv.DictReader(file))
             self.assertTrue(rows)
             self.assertEqual(output, [])

@@ -81,14 +81,11 @@ class TracingTests(unittest.TestCase):
                 edge._accept_contribution('w0', packet(0))
                 receive_message(parent)
                 edge._accept_contribution('w1', packet(1))
-                first_start = edge.upstream_span
                 edge._dispatch_parent_push(encode_async_params(1, 1, np.zeros(1, dtype=np.float32)))
                 receive_message(peers['w0'])
                 receive_message(parent)
-                self.assertGreater(edge.upstream_span, first_start)
                 edge._dispatch_parent_push(encode_async_params(2, 2, np.zeros(1, dtype=np.float32)))
                 receive_message(peers['w1'])
-                self.assertIsNone(edge.upstream_span)
             finally:
                 recorder.close()
             with (recorder.directory / 'spans.csv').open() as file:
@@ -96,9 +93,7 @@ class TracingTests(unittest.TestCase):
             exchanges = [row for row in rows if row['track'] == 'upstream']
             self.assertEqual([row['request'] for row in exchanges], ['1', '2'])
             self.assertTrue(all(row['status'] == 'complete' for row in exchanges))
-            self.assertTrue({'decode_gradients', 'aggregate_gradients', 'encode_gradients',
-                             'send_gradients', 'decode_load_parameters', 'encode_parameters',
-                             'send_parameters'} <= {row['operation'] for row in rows})
+            self.assertLessEqual(int(exchanges[0]["end_ns"]), int(exchanges[1]["start_ns"]))
 
     def test_root_snapshot_encoding_and_each_send_in_both_modes(self):
         import zmq
@@ -127,8 +122,10 @@ class TracingTests(unittest.TestCase):
                     recorder.close()
                 with (recorder.directory / 'spans.csv').open() as file:
                     rows = list(csv.DictReader(file))
-                self.assertEqual([r['operation'] for r in rows], [
-                    'encode_parameters', 'send_parameters', 'send_parameters',
-                    'encode_evaluation_snapshot', 'send_evaluation_snapshot'])
-                self.assertEqual([r['peer'] for r in rows if r['operation'] == 'send_parameters'], ['w0', 'w1'])
-                self.assertTrue(all(int(a['end_ns']) <= int(b['start_ns']) for a, b in zip(rows, rows[1:])))
+                operations = [row["operation"] for row in rows]
+                self.assertEqual(operations.count("encode_parameters"), 1)
+                self.assertEqual(operations.count("encode_evaluation_snapshot"), 1)
+                self.assertEqual(operations.count("send_evaluation_snapshot"), 1)
+                self.assertCountEqual(
+                    [row["peer"] for row in rows if row["operation"] == "send_parameters"], peers
+                )

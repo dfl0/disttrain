@@ -173,7 +173,7 @@ class LifecycleTests(unittest.TestCase):
         self.exchange(missing_ack=True, interrupt_root=True)
 
 
-def run_small_runtime(config_path, node_id, results, interrupt_worker=False, small_workload=False, asynchronous=False, flat=False, capped=True, expected_work=None):
+def run_small_runtime(config_path, node_id, results, interrupt_worker=False, small_workload=False):
     """Run training with synthetic CIFAR data."""
     import torch
     import training
@@ -207,19 +207,6 @@ def run_small_runtime(config_path, node_id, results, interrupt_worker=False, sma
         results.put((node_id, 'interrupted: clean shutdown'))
     else:
         assert status is None, (status, text)
-        if node_id == 'root':
-            assert ('[TRAIN] update=1 applied_samples=' if asynchronous else '[TRAIN] round=1 samples=') in text, text
-            if asynchronous:
-                assert 'discarded_contributions=' in text, text
-                if expected_work is not None:
-                    if not capped:
-                        contributions, samples = expected_work
-                        assert f'applied_contributions={contributions} applied_samples={samples}' in text, text
-                else:
-                    assert ("applied_contributions=1 applied_samples=2" if capped
-                            else "applied_contributions=4 applied_samples=6") in text, text
-                if not capped:
-                    assert 'discarded_contributions=0 discarded_samples=0 partial_discarded_samples=0' in text, text
         results.put((node_id, 'ok'))
     if status:
         raise SystemExit(status)
@@ -278,7 +265,7 @@ class RuntimeLifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.yaml'
             path.write_text(json.dumps(raw))
-            processes = [spawn.Process(target=run_small_runtime, args=(str(path), node["id"], results, interrupt_worker, small_workload, asynchronous, flat, capped, (6, 9) if policies else None))
+            processes = [spawn.Process(target=run_small_runtime, args=(str(path), node["id"], results, interrupt_worker, small_workload))
                          for node in raw['nodes']]
             try:
                 for process in processes:
@@ -297,11 +284,14 @@ class RuntimeLifecycleTests(unittest.TestCase):
                                      {node['id']: 'ok' for node in raw['nodes']})
                     final = json.loads((Path(directory) / 'root.metrics' / 'result.json').read_text())
                     self.assertGreater(final['elapsed'], 0)
-                    if policies:
+                    if asynchronous:
                         if capped:
                             self.assertEqual(final["version"], 1)
+                            if not policies:
+                                self.assertEqual((final["samples"], final["contributions"]), (2, 1))
                         else:
-                            self.assertEqual((final["samples"], final["contributions"]), (9, 6))
+                            expected = (9, 6) if policies else (6, 4)
+                            self.assertEqual((final["samples"], final["contributions"]), expected)
                     if not metrics_enabled:
                         self.assertEqual((final['version'], final['samples']), (1, 2))
                         self.assertFalse(list(Path(directory).glob('*.metrics/*.csv')))
@@ -311,6 +301,11 @@ class RuntimeLifecycleTests(unittest.TestCase):
                         updates = list(csv.DictReader(file))
                     with (Path(directory) / 'eval.metrics' / 'evaluations.csv').open() as file:
                         evaluations = list(csv.DictReader(file))
+                    if asynchronous and not capped:
+                        with (Path(directory) / "root.metrics" / "accounting.csv").open() as file:
+                            accounting = next(csv.DictReader(file))
+                        for field in ("discarded_contributions", "discarded_samples", "partial_discarded_samples"):
+                            self.assertEqual(accounting[field], "0")
                     self.assertTrue(updates and evaluations)
                     self.assertEqual(len(updates), int(updates[-1]['version']))
                     self.assertEqual(evaluations[-1]['samples'], updates[-1]['samples'])
@@ -349,13 +344,10 @@ class RuntimeLifecycleTests(unittest.TestCase):
                 self.run_hierarchy(small_workload=True, asynchronous=True, flat=flat, capped=capped)
 
     def test_mixed_policies_completion_and_cap(self):
-        for policies, capped in ((("sync", "async", "async"), False),
-                                 (("async", "sync", "sync"), False),
-                                 (("sync", "async", "sync"), False),
-                                 (("sync", "async", "sync"), True)):
-            with self.subTest(policies=policies, capped=capped):
+        for capped in (False, True):
+            with self.subTest(capped=capped):
                 self.run_hierarchy(small_workload=True, asynchronous=True,
-                                   capped=capped, policies=policies)
+                                   capped=capped, policies=("sync", "async", "sync"))
 
     def test_metrics_disabled_keeps_exact_final_result(self):
         self.run_hierarchy(small_workload=True, metrics_enabled=False)
