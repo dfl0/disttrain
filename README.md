@@ -37,6 +37,8 @@ flowchart LR
 
 Arrows show gradient flow. Parameter replies and the evaluator are omitted.
 
+[Research report (PDF)](docs/report.pdf)
+
 ## Local quickstart
 
 Use a Unix-like environment with Bash and Python 3.10 or newer. Run these
